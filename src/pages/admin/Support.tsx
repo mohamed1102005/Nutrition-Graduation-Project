@@ -11,6 +11,7 @@ import {
   Lock,
   MessageSquare,
   UserX,
+  UserCheck,
   CreditCard,
   CalendarX,
   RefreshCw,
@@ -118,10 +119,12 @@ export default function AdminSupport() {
     }
   }
 
-  const handleTriggerAction = async (action: 'suspend_user' | 'cancel_booking' | 'flag_refund') => {
+  const handleTriggerAction = async (action: 'suspend_user' | 'cancel_booking' | 'flag_refund' | 'reassign_specialist') => {
     if (!selectedTicketId) return
     const confirmMsg =
-      action === 'suspend_user'
+      action === 'reassign_specialist'
+        ? 'Uphold this complaint? The client gets a different specialist in the same field, upcoming sessions with the current one are cancelled and refunded, and this ticket is resolved.'
+        : action === 'suspend_user'
         ? 'Are you sure you want to suspend this user account?'
         : action === 'cancel_booking'
         ? 'Are you sure you want to cancel this booking and free the slot?'
@@ -408,6 +411,16 @@ export default function AdminSupport() {
               {/* Quick Moderation Actions */}
               <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-sand/40 border border-line">
                 <span className="text-[12px] font-bold text-ink-2 mr-2">Admin Actions:</span>
+                {selectedTicket.targetUserId && selectedTicket.category === 'specialist_conduct' && selectedTicket.status !== 'resolved' && (
+                  <Btn
+                    variant="primary"
+                    onClick={() => handleTriggerAction('reassign_specialist')}
+                    disabled={actionLoading}
+                    className="text-[12px] py-1 px-3 min-h-0 inline-flex items-center gap-1.5"
+                  >
+                    <UserCheck size={14} /> Valid complaint: reassign specialist
+                  </Btn>
+                )}
                 {selectedTicket.targetUserId && (
                   <Btn
                     variant="primary"

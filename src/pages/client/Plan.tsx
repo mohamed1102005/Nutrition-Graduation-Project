@@ -538,7 +538,7 @@ export default function Plan() {
             <EmptyState
               title="No active protocol published"
               text="Your specialist team is configuring your weekly schedule."
-              action={<Btn to="/app/specialists">Browse Care Team</Btn>}
+              action={<Btn to="/app/my-specialists">View my care team</Btn>}
             />
           </Card>
         }

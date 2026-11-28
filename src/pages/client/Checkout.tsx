@@ -47,6 +47,7 @@ export default function Checkout() {
     slotId?: number
     spName?: string
     packageId?: number
+    plan?: string // preselected from onboarding
   } | null) ?? {
     // Opened without a booking (for example from Account): membership only.
     spId: '',
@@ -70,15 +71,28 @@ export default function Checkout() {
   const [copied, setCopied] = useState(false)
   const [reference, setReference] = useState('')
   const [sub, setSub] = useState<any | null | undefined>(undefined) // undefined = still loading
-  const [plan, setPlan] = useState<(typeof PLANS)[number]['id']>('Starter')
+  const [plan, setPlan] = useState<(typeof PLANS)[number]['id']>(
+    () => PLANS.find((x) => x.id === o.plan)?.id ?? 'Starter',
+  )
+  // Care team: clients never pick specialists, the platform matches them. At renewal they can
+  // ask for a different one in any field; `change` holds those fields (move, eat, recover).
+  const [team, setTeam] = useState<any[]>([])
+  const [change, setChange] = useState<string[]>([])
+  const [assigned, setAssigned] = useState<{ specialists: any[]; unfilled: string[] } | null>(null)
+  // What was charged. `total` drops to 0 once the membership is active, so the receipt keeps its own copy.
+  const [paidTotal, setPaidTotal] = useState(0)
 
   useEffect(() => {
     if (isSponsored) return setSub(null)
     api.getCurrentSubscription().then((r) => setSub(r.subscription)).catch(() => setSub(null))
+    api.getMySpecialists().then((r) => setTeam(r.specialists ?? [])).catch(() => setTeam([]))
   }, [isSponsored])
 
   // Booking needs an active membership. Sponsored members and reschedules skip payment entirely.
   const needsPlan = !isSponsored && !o.resched && sub === null
+  const fieldKey = (f: string) => f.toLowerCase()
+  const fieldName = (f: string) => t(`checkout.field_${fieldKey(f)}`, f)
+  const toggleChange = (f: string) => setChange((c) => (c.includes(f) ? c.filter((x) => x !== f) : [...c, f]))
   const planPrice = PLANS.find((x) => x.id === plan)!.price
   const total = isSponsored || o.resched ? 0 : (needsPlan ? planPrice : 0) + (bookingMode ? o.total : 0)
 
@@ -116,9 +130,10 @@ export default function Checkout() {
 
       // 1. Membership first (the server refuses bookings without one).
       if (needsPlan) {
-        const res = await api.checkout(plan, methodMap[m] || 'card')
+        const res = await api.checkout(plan, methodMap[m] || 'card', change as Array<'move' | 'eat' | 'recover'>)
         ref = res?.subscription?.reference || ''
         setSub(res?.subscription ?? {})
+        if (res?.careTeam) setAssigned(res.careTeam)
       }
 
       // 2. Then the session itself.
@@ -142,6 +157,7 @@ export default function Checkout() {
         ref = `ORG-${user?.organization?.inviteCode || 'SPONSORED'}`
       }
       setReference(ref)
+      setPaidTotal(total)
       setPaid(true)
     } catch (error: any) {
       if (error?.code === 'ALREADY_SPONSORED' && !bookingMode) {
@@ -183,9 +199,30 @@ export default function Checkout() {
             <p className="text-sm text-ink-2 mt-1 max-w-md mx-auto">
               {bookingMode
                 ? (lang === 'ar' ? 'ستجد الجلسة ورابط الانضمام في صفحة حجوزاتي.' : 'You can find the session and its join link in My bookings.')
-                : (lang === 'ar' ? 'يمكنك الآن حجز جلسات مع المختصين.' : 'You can now book sessions with specialists.')}
+                : assigned && assigned.specialists.length > 0
+                  ? t('checkout.team_ready', 'We matched your care team. You can book sessions with them now.')
+                  : t('checkout.membership_ready', 'You can now book sessions with your specialists.')}
             </p>
           </div>
+
+          {assigned && (assigned.specialists.length > 0 || assigned.unfilled.length > 0) && (
+            <div className="p-4 rounded-xl border border-line/60 bg-white text-left rtl:text-right">
+              <p className="text-xs font-bold text-ink-2 mb-2">{t('checkout.team_title', 'Your care team')}</p>
+              <ul className="space-y-1.5">
+                {assigned.specialists.map((sp: any) => (
+                  <li key={sp.specialistId} className="flex justify-between gap-3 text-sm">
+                    <span className="font-bold text-ink">{sp.name}</span>
+                    <span className="text-ink-2">{fieldName(sp.field)}</span>
+                  </li>
+                ))}
+              </ul>
+              {assigned.unfilled.length > 0 && (
+                <p className="text-xs text-ink-2 mt-2">
+                  {t('checkout.team_unfilled', 'We are still matching you in')} {assigned.unfilled.map(fieldName).join(', ')}.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Reference Card */}
           <div className="p-4 rounded-xl border border-line bg-paper/60 text-center">
@@ -225,15 +262,21 @@ export default function Checkout() {
               <span className="font-bold text-ink num">
                 {isSponsored
                   ? (lang === 'ar' ? '0 ج.م (مغطى بالكامل)' : 'EGP 0 (Employer Covered)')
-                  : (lang === 'ar' ? `${total.toLocaleString('ar-EG')} ج.م` : `EGP ${total.toLocaleString('en-US')}`)}
+                  : (lang === 'ar' ? `${paidTotal.toLocaleString('ar-EG')} ج.م` : `EGP ${paidTotal.toLocaleString('en-US')}`)}
               </span>
             </div>
           </div>
 
           <div className="pt-2 flex flex-col sm:flex-row gap-3">
-            <Btn to="/app/bookings" className="w-full">
-              {t('checkout.go_bookings', 'View in My Bookings')}
-            </Btn>
+            {bookingMode ? (
+              <Btn to="/app/bookings" className="w-full">
+                {t('checkout.go_bookings', 'View in My Bookings')}
+              </Btn>
+            ) : (
+              <Btn to="/app/my-specialists" className="w-full">
+                {t('checkout.go_team', 'Meet my care team')}
+              </Btn>
+            )}
             <Btn to="/app/today" variant="secondary" className="w-full">
               {t('checkout.return_dashboard', 'Return to Dashboard')}
             </Btn>
@@ -252,16 +295,18 @@ export default function Checkout() {
             <ShieldCheck size={14} className="text-ok" aria-hidden /> {t('checkout.encrypted', '256-bit Encrypted Checkout')}
           </div>
           <h2 className="h-display text-[22px] sm:text-[24px] text-ink">
-            {t('checkout.title', 'Confirm & Reserve Session')}
+            {bookingMode ? t('checkout.title', 'Confirm & Reserve Session') : t('checkout.membership_title', 'Start your membership')}
           </h2>
         </div>
 
-        <Link
-          to="/app/specialists"
-          className="text-xs font-bold text-ink-2 hover:text-ink transition underline cursor-pointer"
-        >
-          {t('checkout.change_spec', 'Change Specialist or Date')}
-        </Link>
+        {bookingMode && (
+          <Link
+            to={`/app/specialists/${o.spId}/book`}
+            className="text-xs font-bold text-ink-2 hover:text-ink transition underline cursor-pointer"
+          >
+            {t('checkout.change_date', 'Change date')}
+          </Link>
+        )}
       </div>
 
       <div className="grid lg:grid-cols-[1fr_360px] gap-8 items-start">
@@ -288,6 +333,35 @@ export default function Checkout() {
             </Card>
           ) : (
             <div className="space-y-4">
+              {needsPlan && team.length > 0 && (
+                <div>
+                  <p className="text-xs font-bold text-ink-2 mb-1">{t('checkout.team_title', 'Your care team')}</p>
+                  <p className="text-xs text-ink-2 mb-2">
+                    {t('checkout.team_renew_hint', 'You keep your specialists when you renew. Tick anyone you would like us to replace.')}
+                  </p>
+                  <div className="grid gap-2">
+                    {team.map((sp) => {
+                      const f = fieldKey(sp.field)
+                      const on = change.includes(f)
+                      return (
+                        <label
+                          key={sp.specialistId}
+                          className={`flex items-center justify-between gap-3 p-3 rounded-xl border bg-white cursor-pointer ${on ? 'border-ink border-2' : 'border-line hover:border-ink/40'}`}
+                        >
+                          <span>
+                            <span className="font-bold text-sm block">{sp.name}</span>
+                            <span className="text-xs text-ink-2">{fieldName(sp.field)}</span>
+                          </span>
+                          <span className="flex items-center gap-2 text-xs font-semibold">
+                            {t('checkout.team_change', 'Change')}
+                            <input type="checkbox" className="size-5 accent-ink" checked={on} onChange={() => toggleChange(f)} />
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
               {needsPlan && (
                 <div>
                   <p className="text-xs font-bold text-ink-2 mb-2">{lang === 'ar' ? 'اختر عضويتك (مطلوبة للحجز)' : 'Choose your membership (required to book)'}</p>
@@ -456,7 +530,7 @@ export default function Checkout() {
               ? (lang === 'ar' ? 'تأكيد الحجز المغطى من جهة العمل' : 'Confirm Employer-Sponsored Reservation')
               : o.resched
               ? (lang === 'ar' ? 'تأكيد الموعد الجديد' : 'Confirm new time')
-              : `${t('checkout.complete_res', 'Complete Reservation')} · ${lang === 'ar' ? `${total.toLocaleString('ar-EG')} ج.م` : `EGP ${total.toLocaleString('en-US')}`}`}
+              : `${bookingMode ? t('checkout.complete_res', 'Complete Reservation') : t('checkout.start_membership', 'Start membership')} · ${lang === 'ar' ? `${total.toLocaleString('ar-EG')} ج.م` : `EGP ${total.toLocaleString('en-US')}`}`}
           </Btn>
         </div>
 

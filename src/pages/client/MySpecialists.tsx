@@ -1,15 +1,16 @@
 // MySpecialists.tsx — Dedicated view for active care team specialists.
 //
 // Shows specialists actively assigned to this member (either via B2B organization
-// assignment or B2C active care team). Handles empty states differently for org
-// members (waiting for org assignment) vs individuals (browse directory).
+// assignment or B2C active care team). Nobody picks their own specialists: org admins assign
+// them for members and the platform matches everyone else when they get a plan.
 
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { Building2, CalendarDays, UserCheck, AlertCircle } from 'lucide-react'
+import { Building2, CalendarDays, AlertCircle, ShieldAlert } from 'lucide-react'
 import { Avatar, Btn, Card, EmptyState, PageHead, Tag } from '../../ui'
 import { api, getStoredUser } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
+import { SupportModal } from '../../components/support/SupportModal'
 
 function getInitials(name = '') {
   return name
@@ -36,6 +37,8 @@ export default function MySpecialists() {
   const [loading, setLoading] = useState(true)
   const [specialists, setSpecialists] = useState<any[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [hasMembership, setHasMembership] = useState(true)
+  const [reportTarget, setReportTarget] = useState<{ id: number; name: string } | null>(null)
 
   const loadData = () => {
     setLoading(true)
@@ -44,6 +47,7 @@ export default function MySpecialists() {
       .getMySpecialists()
       .then((res) => {
         setSpecialists(res.specialists || [])
+        setHasMembership(res.hasMembership !== false)
       })
       .catch((err: any) => {
         setError(err?.message || 'Could not load your care team specialists.')
@@ -61,6 +65,11 @@ export default function MySpecialists() {
         title={t('my_specialists.title', 'My specialists')}
         sub={t('my_specialists.sub', 'Your personal care team supporting your training, nutrition, and recovery.')}
       />
+      {!isOrgMember && specialists.length > 0 && (
+        <p className="text-[14px] text-ink-2 -mt-4 mb-6">
+          {t('my_specialists.matched_note', 'We matched these specialists to you. You can change one when you renew your plan, or report a problem and our team will review it.')}
+        </p>
+      )}
 
       {loading ? (
         <Card className="p-8 text-center">
@@ -81,17 +90,18 @@ export default function MySpecialists() {
           {isOrgMember ? (
             <EmptyState
               title={t('my_specialists.empty_title', 'No specialists assigned yet')}
-              text={t('my_specialists.empty_sub', 'Browse verified specialists in Move, Eat, and Recover to start your personalized plan.')}
+              text={t('my_specialists.empty_org', 'Your organization assigns your specialists. They will appear here as soon as they are assigned.')}
+            />
+          ) : !hasMembership ? (
+            <EmptyState
+              title={t('my_specialists.need_plan_title', 'Choose a plan to meet your care team')}
+              text={t('my_specialists.need_plan_sub', 'Once you have a plan, we match you with specialists in Move, Eat and Recover.')}
+              action={<Btn to="/app/bookings/checkout">{t('account.choose_plan', 'Choose a plan')}</Btn>}
             />
           ) : (
             <EmptyState
-              title={t('my_specialists.empty_title', 'No specialists assigned yet')}
-              text={t('my_specialists.empty_sub', 'Browse verified specialists in Move, Eat, and Recover to start your personalized plan.')}
-              action={
-                <Btn to="/app/specialists">
-                  <UserCheck size={18} className="mr-2" /> {t('my_specialists.browse_btn', 'Browse specialists')}
-                </Btn>
-              }
+              title={t('my_specialists.matching_title', 'We are matching your care team')}
+              text={t('my_specialists.matching_sub', 'This page updates as soon as a specialist is available for you. Check back soon.')}
             />
           )}
         </Card>
@@ -126,18 +136,27 @@ export default function MySpecialists() {
                   )}
                 </div>
 
-                <div className="mt-6 pt-4 border-t border-line flex items-center justify-between gap-3">
-                  <Link
-                    to={`/app/specialists/${sp.specialistId}`}
-                    className="text-[14px] font-semibold underline underline-offset-4 text-ink hover:text-ink-2"
-                  >
-                    View profile
-                  </Link>
+                <div className="mt-6 pt-4 border-t border-line flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-col items-start gap-1">
+                    <Link
+                      to={`/app/specialists/${sp.specialistId}`}
+                      className="text-[14px] font-semibold underline underline-offset-4 text-ink hover:text-ink-2"
+                    >
+                      {t('my_specialists.view_profile', 'View profile')}
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setReportTarget({ id: sp.specialistId, name: sp.name })}
+                      className="text-[13px] font-semibold text-ink-2 hover:text-bad inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <ShieldAlert size={14} aria-hidden /> {t('support.report_specialist', 'Report a problem')}
+                    </button>
+                  </div>
                   <Btn
                     to={`/app/specialists/${sp.specialistId}/book`}
-                    className="gap-2 text-[14px]"
+                    className="gap-2 text-[14px] whitespace-nowrap"
                   >
-                    <CalendarDays size={16} /> Book a session
+                    <CalendarDays size={16} /> {t('my_specialists.book', 'Book a session')}
                   </Btn>
                 </div>
               </Card>
@@ -145,6 +164,14 @@ export default function MySpecialists() {
           })}
         </div>
       )}
+
+      <SupportModal
+        open={reportTarget !== null}
+        onClose={() => setReportTarget(null)}
+        initialCategory="specialist_conduct"
+        initialTargetUserId={reportTarget?.id ?? null}
+        initialTargetName={reportTarget?.name ?? ''}
+      />
     </div>
   )
 }

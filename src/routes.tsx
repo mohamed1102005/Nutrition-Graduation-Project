@@ -42,7 +42,6 @@ const Account = load(() => import('./pages/Account'))
 const Onboarding = load(() => import('./pages/Onboarding'))
 const Shell = load(() => import('./pages/Shell'))
 const Today = load(() => import('./pages/AppPages'), 'Today')
-const SpecialistsList = load(() => import('./pages/client/Specialists'), 'SpecialistsList')
 const SpecialistProfile = load(() => import('./pages/client/Specialists'), 'SpecialistProfile')
 const MySpecialists = load(() => import('./pages/client/MySpecialists'))
 const Booking = load(() => import('./pages/client/Booking'))
@@ -137,7 +136,8 @@ export const router = createBrowserRouter([
       { index: true, element: <Navigate to="today" replace /> },
       { path: 'today', Component: Today },
       { path: 'account', Component: Account },
-      { path: 'specialists', Component: only('Client', SpecialistsList) },
+      // The specialist marketplace is gone: teams are assigned, so the old list sends clients to theirs.
+      { path: 'specialists', element: <Navigate to="/app/my-specialists" replace /> },
       { path: 'my-specialists', Component: only('Client', MySpecialists) },
       { path: 'specialists/:id', Component: only('Client', SpecialistProfile) },
       { path: 'specialists/:id/book', Component: only('Client', Booking) },

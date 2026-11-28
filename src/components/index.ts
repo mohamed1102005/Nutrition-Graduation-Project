@@ -33,7 +33,6 @@ export * from './charts/LineChart'
 export * from './charts/BarChart'
 
 // Specialist Components
-export * from './specialist/SpecialistCard'
 export * from './specialist/PainTrend'
 export * from './specialist/Flag'
 

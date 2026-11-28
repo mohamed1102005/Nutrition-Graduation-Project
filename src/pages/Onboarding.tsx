@@ -87,6 +87,51 @@ const dietOptions = [
   { val: 'High protein', labelKey: 'onboarding.diet_high_protein', fb: 'High protein' },
 ]
 
+// Display copy of the server's price list (checkout.js decides the real price).
+const planOptions = [
+  {
+    id: 'Starter',
+    price: 399,
+    nameKey: 'lp.plan_starter',
+    blurbKey: 'lp.blurb_starter',
+    blurb: 'One specialist, one focus.',
+    feats: [
+      ['pricing.starter_f1', 'Plan from a trainer or dietitian'],
+      ['pricing.starter_f2', 'Weekly plan updates'],
+      ['pricing.starter_f3', 'In-app messages, replies within 48 h'],
+    ],
+  },
+  {
+    id: 'Plus',
+    price: 899,
+    nameKey: 'lp.plan_plus',
+    blurbKey: 'lp.blurb_plus',
+    blurb: 'Training and food together.',
+    feats: [
+      ['pricing.plus_f1', 'Trainer and dietitian on your plan'],
+      ['pricing.plus_f2', 'Meals from Egyptian staples'],
+      ['pricing.plus_f3', 'Messages, replies within 24 h'],
+      ['pricing.plus_f4', '2 video sessions a month'],
+    ],
+  },
+  {
+    id: 'Full Team',
+    price: 1499,
+    nameKey: 'lp.plan_full',
+    blurbKey: 'onboarding.plan_blurb_full',
+    blurb: 'Move, Eat and Recover specialists together.',
+    feats: [
+      ['pricing.full_team_f1', 'All three specialists share one plan'],
+      ['pricing.full_team_f2', 'Pain check-ins reviewed within 24 h'],
+      ['pricing.full_team_f3', 'Rehab routines with video demos'],
+      ['pricing.full_team_f4', '4 video sessions a month'],
+      ['pricing.full_team_f5', 'Change specialists whenever you like'],
+    ],
+  },
+] as const
+
+type PlanId = (typeof planOptions)[number]['id']
+
 type Pain = { level: number; time: string; doctor: string }
 
 function painInfo(n: number, t: (k: string, fb: string) => string) {
@@ -133,6 +178,12 @@ export default function Onboarding() {
   const [pain, setPain] = useState<Record<string, Pain>>({})
   const [food, setFood] = useState({ diet: '', allergies: [] as string[], meals: '', dislikes: '' })
   const [busy, setBusy] = useState(false)
+  // Individuals pick a paid plan as the last step. Sponsored members and clients who already
+  // have an active subscription skip it.
+  const [plan, setPlan] = useState<PlanId | ''>('')
+  const [hasSub, setHasSub] = useState(false)
+  const isSponsored = Boolean(getStoredUser()?.organizationId)
+  const needsPlan = !isSponsored && !hasSub
 
   const titles = [
     t('onboarding.step_goals', 'Goals'),
@@ -159,6 +210,8 @@ export default function Onboarding() {
       nav('/app/finance/overview', { replace: true })
       return
     }
+
+    api.getCurrentSubscription().then((r) => setHasSub(Boolean(r?.subscription))).catch(() => {})
 
     // Pick up where the client left off. The API answers in camelCase.
     const nameOf = (map: Record<string, string>, value?: string | null) =>
@@ -305,7 +358,8 @@ export default function Onboarding() {
     setSaved(true)
   }
 
-  const finish = async () => {
+  // Saves the profile as complete, then leaves onboarding. A chosen plan goes straight to payment.
+  const finish = async (chosenPlan?: PlanId) => {
     setBusy(true)
     try {
       await api.completeOnboarding()
@@ -315,13 +369,23 @@ export default function Onboarding() {
       return setErr({ general: completionErr?.message || t('onboarding.finish_failed', 'We could not finish setting up your profile. Please try again.') })
     }
     setBusy(false)
-    // Organization members cannot browse the marketplace: their specialists come from the organization.
-    const user = getStoredUser()
-    nav(user?.organizationId ? '/app/my-specialists' : '/app/specialists')
+    if (chosenPlan) return nav('/app/bookings/checkout', { state: { plan: chosenPlan } })
+    // Nobody browses for specialists: org members are assigned by their organization, everyone
+    // else is matched by the platform once they have a plan.
+    nav('/app/my-specialists')
+  }
+
+  // Review is the last profile step; the plan step only follows it when a plan is still needed.
+  const onReviewContinue = () => (needsPlan ? (setErr({}), setStep(5)) : finish())
+
+  const continueWithPlan = () => {
+    if (!plan) return setErr({ plan: t('onboarding.plan_err', 'Choose a plan, or tap "Decide later".') })
+    finish(plan)
   }
 
   const painAreas = sel.filter((s) => s !== 'Nothing hurts')
-  const done = step === 4
+  const done = step >= 4
+  const planStep = step === 5
 
   const areaLabel = (a: string) => {
     const entry = areas.find((item) => item[0] === a)
@@ -591,7 +655,7 @@ export default function Onboarding() {
           </Section>
         )}
 
-        {done && (
+        {step === 4 && (
           <Section
             title={t('onboarding.review_title', 'Your starting profile')}
             sub={t('onboarding.review_sub', 'Here is what your specialists will see first. Check it looks right.')}
@@ -641,6 +705,57 @@ export default function Onboarding() {
             )}
           </Section>
         )}
+
+        {planStep && (
+          <Section
+            title={t('onboarding.plan_title', 'Choose your plan')}
+            sub={t('onboarding.plan_sub', 'Pick the team you want around you. You pay in the next step and can cancel from your account.')}
+          >
+            <div role="radiogroup" aria-label={t('onboarding.plan_title', 'Choose your plan')} className="grid gap-3">
+              {planOptions.map((p) => {
+                const on = plan === p.id
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    onClick={() => { setPlan(p.id); setErr({}) }}
+                    className={`text-left rtl:text-right rounded-2xl p-5 border-2 bg-white cursor-pointer ${on ? 'border-ink' : 'border-line hover:border-ink/40'}`}
+                  >
+                    <span className="flex items-start justify-between gap-4">
+                      <span>
+                        <span className="h-display text-[22px] block" style={{ letterSpacing: '-0.02em' }}>{t(p.nameKey, p.id)}</span>
+                        <span className="text-[14px] text-ink-2">{t(p.blurbKey, p.blurb)}</span>
+                      </span>
+                      <span className="text-right rtl:text-left shrink-0">
+                        <span className="num font-bold text-[20px] block">{p.price.toLocaleString('en-US')}</span>
+                        <span className="text-[13px] text-ink-2">{t('onboarding.plan_per_month', 'EGP a month')}</span>
+                      </span>
+                    </span>
+                    <span className="mt-4 grid gap-1.5 text-[14px]">
+                      {p.feats.map(([key, fb]) => (
+                        <span key={key} className="flex gap-2 items-start">
+                          <CircleCheck size={16} className={`shrink-0 mt-0.5 ${on ? 'text-ok' : 'text-ink-2'}`} aria-hidden />
+                          {t(key, fb)}
+                        </span>
+                      ))}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            {err.plan && <p className="text-[#a02a2a] font-semibold text-[14px] mt-3">{err.plan}</p>}
+            <div className="mt-6 text-center">
+              <button type="button" onClick={() => finish()} disabled={busy} className="min-h-11 px-3 font-semibold underline underline-offset-4 cursor-pointer">
+                {t('onboarding.plan_later', 'Decide later')}
+              </button>
+              <p className="text-[14px] text-ink-2 mt-1">
+                {t('onboarding.plan_later_note', 'You can pick a plan any time from your account. You need one before you book a session.')}
+              </p>
+            </div>
+          </Section>
+        )}
       </main>
 
       <div className="fixed bottom-0 inset-x-0 bg-paper border-t border-line z-30">
@@ -652,9 +767,15 @@ export default function Onboarding() {
           ) : (
             <span />
           )}
-          {done ? (
-            <Btn onClick={finish} disabled={busy}>
-              {getStoredUser()?.organizationId ? t('onboarding.go_my_specialists', 'See my specialists') : t('onboarding.find_specialists', 'Find my specialists')} <ArrowRight size={18} aria-hidden />
+          {planStep ? (
+            <Btn onClick={continueWithPlan} disabled={busy}>
+              {t('onboarding.plan_continue', 'Continue to payment')} <ArrowRight size={18} aria-hidden />
+            </Btn>
+          ) : done ? (
+            <Btn onClick={onReviewContinue} disabled={busy}>
+              {needsPlan
+                ? t('onboarding.choose_plan', 'Choose my plan')
+                : t('onboarding.go_my_specialists', 'See my specialists')} <ArrowRight size={18} aria-hidden />
             </Btn>
           ) : (
             <Btn onClick={next} disabled={busy}>

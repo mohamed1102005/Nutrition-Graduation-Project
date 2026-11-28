@@ -147,7 +147,7 @@ export default function ClientToday() {
     : 'Thu 16 Oct · 6:30 PM'
   const rescheduleUrl = nextSession
     ? `/app/specialists/${nextSession.specialist.id}/book?reschedule=${nextSession.bookingId}`
-    : '/app/specialists/mona/book?reschedule=1'
+    : '/app/my-specialists'
 
   // Latest specialist note
   const latestNote = dashboard?.latestNote

@@ -13,25 +13,17 @@ export { RoleOnly, type Role }
 type Ctx = RoleContextType
 export const useRole = () => useOutletContext<Ctx>().role
 
-const getNavItems = (t: (key: string, fallback?: string) => string, isOrgMember = false) => ({
-  Client: isOrgMember
-    ? [
-        { to: '/app/today', label: t('nav.today'), Icon: House },
-        { to: '/app/my-specialists', label: t('nav.my_specialists', 'My Specialists'), Icon: Users },
-        { to: '/app/bookings', label: t('nav.bookings'), Icon: CalendarDays },
-        { to: '/app/plan', label: t('nav.plan'), Icon: ClipboardList },
-        { to: '/app/progress', label: t('nav.progress'), Icon: LineChart },
-        { to: '/app/ai-plan', label: t('nav.ai_plan'), Icon: Sparkles },
-      ]
-    : [
-        { to: '/app/today', label: t('nav.today'), Icon: House },
-        { to: '/app/specialists', label: t('nav.specialists'), Icon: Users },
-        { to: '/app/my-specialists', label: t('nav.my_specialists', 'My Specialists'), Icon: Contact },
-        { to: '/app/bookings', label: t('nav.bookings'), Icon: CalendarDays },
-        { to: '/app/plan', label: t('nav.plan'), Icon: ClipboardList },
-        { to: '/app/progress', label: t('nav.progress'), Icon: LineChart },
-        { to: '/app/ai-plan', label: t('nav.ai_plan'), Icon: Sparkles },
-      ],
+const getNavItems = (t: (key: string, fallback?: string) => string) => ({
+  // Nobody browses for specialists: org members are assigned by their organization,
+  // everyone else is matched by the platform. Both just see their own team.
+  Client: [
+    { to: '/app/today', label: t('nav.today'), Icon: House },
+    { to: '/app/my-specialists', label: t('nav.my_specialists', 'My Specialists'), Icon: Users },
+    { to: '/app/bookings', label: t('nav.bookings'), Icon: CalendarDays },
+    { to: '/app/plan', label: t('nav.plan'), Icon: ClipboardList },
+    { to: '/app/progress', label: t('nav.progress'), Icon: LineChart },
+    { to: '/app/ai-plan', label: t('nav.ai_plan'), Icon: Sparkles },
+  ],
   Specialist: [
     { to: '/app/today', label: t('nav.today'), Icon: House },
     { to: '/app/clients', label: t('nav.clients'), Icon: Contact },
@@ -146,8 +138,7 @@ export default function Shell() {
   const { t, isRtl, lang, toggleLang } = useLanguage()
   const [currentUser, setCurrentUser] = useState<any>(getStoredUser())
   const [role, setRole] = useState<Role>(roleFromUser(getStoredUser()))
-  const isOrgMember = Boolean(currentUser?.organizationId || currentUser?.organization)
-  const navs = getNavItems(t, isOrgMember)
+  const navs = getNavItems(t)
   const allNav = [
     ...navs.Client,
     ...navs.Specialist.slice(1),

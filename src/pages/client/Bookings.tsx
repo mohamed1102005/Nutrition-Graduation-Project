@@ -88,7 +88,7 @@ export default function MyBookings() {
       <EmptyState
         title={t('bookings.empty_upcoming_title', 'No upcoming sessions')}
         text={t('bookings.empty_upcoming_sub', 'Book a session with a trainer, dietitian, or PT to get personalized guidance.')}
-        action={<Btn to="/app/specialists"><CalendarPlus size={18} aria-hidden /> {t('bookings.book_session', 'Book a session')}</Btn>}
+        action={<Btn to="/app/my-specialists"><CalendarPlus size={18} aria-hidden /> {t('bookings.book_session', 'Book a session')}</Btn>}
       />
     ) : (
       <EmptyState
@@ -102,7 +102,7 @@ export default function MyBookings() {
       <PageHead
         title={t('bookings.title', 'My bookings')}
         sub={t('bookings.sub', 'Free cancellation up to 12 hours before a session.')}
-        action={<Btn to="/app/specialists">{t('bookings.book_session', 'Book a session')}</Btn>}
+        action={<Btn to="/app/my-specialists">{t('bookings.book_session', 'Book a session')}</Btn>}
       />
       {msg && <p role="status" className="mb-4 rounded-xl bg-sand font-semibold px-4 py-3">{msg}</p>}
       <div className="flex flex-wrap items-center gap-4 mb-5">

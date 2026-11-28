@@ -556,7 +556,7 @@ function Faq() {
     [t('faq.q2', 'Do I need a gym?'), t('faq.a2', 'No. Most plans work with a pair of dumbbells or a resistance band at home. Tell us what you have and your trainer builds around it.')],
     [t('faq.q3', 'How do sessions work?'), t('faq.a3', 'You book a 30 or 45 minute video call with a specialist. Between sessions you message them and follow your daily plan in the app.')],
     [t('lp.faq_q6', 'Can I cancel a session?'), t('lp.faq_a6', 'Yes, up to 12 hours before it starts. Inside 12 hours the slot stays booked, because your specialist kept it for you.')],
-    [t('faq.q4', 'Can I switch specialists?'), t('faq.a4', 'Yes, any time and at no cost. Your plan and history stay with you, and the new specialist reads them before your first call.')],
+    [t('faq.q4', 'Can I switch specialists?'), t('faq.a4', 'Yes. You can change a specialist when you renew your plan, or at any time if you have a valid complaint: tell support and we reassign you at no cost. Your plan and history stay with you, and the new specialist reads them before your first call.')],
     [t('faq.q5', 'How is my health data used?'), t('faq.a5', 'Only your own specialists see your answers. We do not sell data or share it with gyms or brands. You can export or delete it from settings.'), 'faq-data'],
   ]
   return (

@@ -103,7 +103,7 @@ export default function Booking() {
   if (!spData || failed)
     return (
       <Card>
-        <EmptyState title="We couldn't find that specialist" text="Go back and choose someone from the list." action={<Btn to="/app/specialists">Back to specialists</Btn>} />
+        <EmptyState title="We couldn't find that specialist" text="Go back to your care team and pick one of your specialists." action={<Btn to="/app/my-specialists">Back to my specialists</Btn>} />
       </Card>
     )
 
@@ -341,7 +341,7 @@ export default function Booking() {
               <span className="num text-[28px]">{egp(total)}</span>
             </div>
           </Card>
-          <Link to="/app/specialists" className="inline-flex min-h-11 items-center mt-3 text-[15px] font-semibold underline underline-offset-4">Choose someone else</Link>
+          <Link to="/app/my-specialists" className="inline-flex min-h-11 items-center mt-3 text-[15px] font-semibold underline underline-offset-4">Back to my specialists</Link>
         </aside>
       </div>
     </div>

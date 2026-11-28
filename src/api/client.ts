@@ -454,10 +454,15 @@ export const api = {
   },
 
   // --- Checkout ---
-  async checkout(planName: 'Starter' | 'Plus' | 'Full Team', method: 'card' | 'fawry' | 'vodafone_cash' | 'instapay') {
-    return apiFetch<{ subscription: any }>('/checkout', {
+  // changeFields: at renewal, the fields (move, eat, recover) where the client wants a different specialist.
+  async checkout(
+    planName: 'Starter' | 'Plus' | 'Full Team',
+    method: 'card' | 'fawry' | 'vodafone_cash' | 'instapay',
+    changeFields: Array<'move' | 'eat' | 'recover'> = [],
+  ) {
+    return apiFetch<{ subscription: any; careTeam?: { specialists: any[]; unfilled: string[] } }>('/checkout', {
       method: 'POST',
-      body: JSON.stringify({ planName, method }),
+      body: JSON.stringify({ planName, method, changeFields }),
     })
   },
 
@@ -832,7 +837,7 @@ export const api = {
     })
   },
 
-  async executeAdminTicketAction(id: number | string, action: 'suspend_user' | 'cancel_booking' | 'flag_refund', reason?: string) {
+  async executeAdminTicketAction(id: number | string, action: 'suspend_user' | 'cancel_booking' | 'flag_refund' | 'reassign_specialist', reason?: string) {
     return apiFetch<{ success: boolean; actionTaken: string; actionMessage: string }>(`/support/admin/tickets/${id}/action`, {
       method: 'POST',
       body: JSON.stringify({ action, reason }),
@@ -951,6 +956,6 @@ export const api = {
   },
 
   async getMySpecialists() {
-    return apiFetch<{ specialists: any[] }>('/my/specialists')
+    return apiFetch<{ specialists: any[]; hasMembership: boolean; planName: string | null }>('/my/specialists')
   },
 }
