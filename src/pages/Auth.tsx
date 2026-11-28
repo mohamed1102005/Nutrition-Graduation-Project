@@ -244,8 +244,8 @@ export function Signup() {
     name: '',
     email: '',
     password: '',
-    profession: specialist ? 'Physical therapist' : '',
-    focusTags: ['Sports Rehab', 'ACL & Knee Recovery'] as string[],
+    profession: 'Physical therapist',
+    focusTags: FOCUS_SUGGESTIONS['Physical therapist'].slice(0, 2),
     customFocus: '',
     // Step 2: Legal Papers & Licensure
     nationalId: '',
@@ -512,7 +512,14 @@ export function Signup() {
                   {...p}
                   className={inputCls}
                   value={f.profession}
-                  onChange={(e) => setF({ ...f, profession: e.target.value })}
+                  onChange={(e) =>
+                    setF({
+                      ...f,
+                      profession: e.target.value,
+                      // tags belong to one profession; don't carry them over
+                      focusTags: (FOCUS_SUGGESTIONS[e.target.value] || []).slice(0, 2),
+                    })
+                  }
                 >
                   <option value="Physical therapist">Physical Therapist (Recover pillar)</option>
                   <option value="Dietitian">Clinical Dietitian / Nutritionist (Eat pillar)</option>
