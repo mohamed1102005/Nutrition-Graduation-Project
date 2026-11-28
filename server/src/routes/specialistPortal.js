@@ -332,6 +332,7 @@ router.get('/clients/:clientId', (req, res) => {
         phone: profile.phone || '',
         age: profile.age,
         goal: profile.goal,
+        secondaryGoals: profile.secondary_goals ? profile.secondary_goals.split(',').map((s) => s.trim()) : [],
         daysPerWeek: profile.days_per_week,
         heightCm: profile.height_cm,
         weightKg: profile.weight_kg,
@@ -546,6 +547,10 @@ router.put('/clients/:clientId/plans/:service', validate(putPlanSchema), (req, r
     .all(savedPlanId)
 
   if (updatedPlan.status === 'active') {
+    // The program clock starts when the first plan goes live, not when the client signed up.
+    db.prepare(
+      'UPDATE client_profiles SET plan_start_date = COALESCE(plan_start_date, ?) WHERE user_id = ?'
+    ).run(cairoToday(), clientId)
     notify(clientId, 'plan_updated', 'Your plan was updated', `${req.user.name} updated your ${service} plan.`, '/app/plan')
   }
 

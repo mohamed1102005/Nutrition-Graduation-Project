@@ -13,6 +13,7 @@ import db from '../db/connection.js'
 import { validate } from '../middleware/validate.js'
 import { requireAuth } from '../middleware/auth.js'
 import { createAttemptLimiter, tooManyAttempts } from '../utils/rateLimit.js'
+import { notify } from '../services/notify.js'
 
 const router = Router()
 
@@ -101,7 +102,7 @@ const joinSchema = z.object({
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 // 8-character invite code (uppercase letters and digits, excluding 0, O, 1, I)
-function generateInviteCode() {
+export function generateInviteCode() {
   const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
   let code = ''
   for (let i = 0; i < 8; i++) {
@@ -374,6 +375,10 @@ router.post('/login', validate(loginSchema), (req, res) => {
  * org_admin does not use a seat and does not get a client_profile.
  */
 router.post('/register-org', validate(registerOrgSchema), (req, res) => {
+  const wait = signupLimiter.retryAfter(req.ip)
+  if (wait) return tooManyAttempts(res, wait)
+  signupLimiter.hit(req.ip)
+
   const orgName = req.body.organizationName || req.body.orgName || (req.body.adminName ? req.body.name : '')
   const adminName = req.body.adminName || (req.body.organizationName || req.body.orgName ? req.body.name : '')
   const email = req.body.email || req.body.adminEmail
@@ -435,16 +440,27 @@ router.post('/register-org', validate(registerOrgSchema), (req, res) => {
  * inserts client_profiles row, and creates sponsored subscription.
  */
 router.post('/join', validate(joinSchema), (req, res) => {
+  // Throttled per IP so invite codes cannot be guessed by brute force.
+  const wait = signupLimiter.retryAfter(req.ip)
+  if (wait) return tooManyAttempts(res, wait)
+  signupLimiter.hit(req.ip)
+
   const { name, email, password, inviteCode } = req.body
   const code = String(inviteCode || '').trim().toUpperCase()
 
   const org = db
-    .prepare('SELECT id, name, type, logo_url, invite_code, seat_limit FROM organizations WHERE UPPER(invite_code) = ?')
+    .prepare('SELECT id, name, type, logo_url, invite_code, seat_limit, status FROM organizations WHERE UPPER(invite_code) = ?')
     .get(code)
 
   if (!org) {
     return res.status(404).json({
       error: { code: 'ORGANIZATION_NOT_FOUND', message: 'Invalid organization invite code.' },
+    })
+  }
+
+  if (org.status === 'suspended') {
+    return res.status(403).json({
+      error: { code: 'ORGANIZATION_SUSPENDED', message: 'This organization is not accepting new members right now.' },
     })
   }
 
@@ -502,6 +518,12 @@ router.post('/join', validate(joinSchema), (req, res) => {
       })
     }
     throw err
+  }
+
+  // Let the org's admins know someone took a seat.
+  const orgAdmins = db.prepare("SELECT id FROM users WHERE organization_id = ? AND role = 'org_admin'").all(org.id)
+  for (const a of orgAdmins) {
+    notify(a.id, 'member_joined', 'A new member joined', `${newUser.name} joined with your invite code. Assign them a specialist.`, '/app/org/members')
   }
 
   const token = signToken(newUser.id, newUser.role)

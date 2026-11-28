@@ -5,6 +5,40 @@
 // automatically, so payouts never depend on someone remembering to click.
 
 import db from '../db/connection.js'
+import { cancelBookingWithRefund, endCareTeamIfNoBookings } from './payments.js'
+import { notify } from './notify.js'
+
+/**
+ * A specialist stops being bookable (suspended, rejected, removed by their organization):
+ * cancel every confirmed upcoming session, refund each client and tell them.
+ * Returns how many sessions were cancelled.
+ */
+export function cancelUpcomingForSpecialist(specialistId, why = 'is no longer available') {
+  const upcoming = db
+    .prepare(
+      `SELECT b.id, b.client_id, u.name AS specialist_name
+       FROM bookings b
+       JOIN availability_slots s ON s.id = b.slot_id
+       JOIN users u ON u.id = b.specialist_id
+       WHERE b.specialist_id = ? AND b.status = 'confirmed' AND s.starts_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+    )
+    .all(specialistId)
+
+  let cancelled = 0
+  for (const b of upcoming) {
+    if (!cancelBookingWithRefund(b.id)) continue
+    cancelled++
+    endCareTeamIfNoBookings(b.client_id, specialistId)
+    notify(
+      b.client_id,
+      'booking_cancelled',
+      'Session cancelled',
+      `${b.specialist_name} ${why}, so your session was cancelled and refunded. Please pick a new time.`,
+      '/app/bookings'
+    )
+  }
+  return cancelled
+}
 
 /**
  * Move one confirmed booking to an "earned" status ('completed' or 'no_show') and keep the

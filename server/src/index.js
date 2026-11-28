@@ -3,6 +3,7 @@
 
 import app from './app.js'
 import { startBookingLifecycleJob } from './services/bookingLifecycle.js'
+import { startSlotRefillJob } from './services/slots.js'
 
 // Refuse to start with a missing or placeholder signing secret: anyone who knows
 // the placeholder could forge a login token.
@@ -20,6 +21,7 @@ if (secret === 'change-me') {
 }
 
 startBookingLifecycleJob()
+startSlotRefillJob()
 
 // API_PORT (not PORT): tools and hosts often set PORT for the front-end dev server,
 // and the API must not accidentally pick it up.

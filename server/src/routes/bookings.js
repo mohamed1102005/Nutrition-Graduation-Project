@@ -149,7 +149,11 @@ router.post('/', requireAuth, requireRole('client'), validate(createBookingSchem
       }
 
       const specialist = db
-        .prepare("SELECT user_id, organization_id, rate_egp, approval_status FROM specialists WHERE user_id = ? AND approval_status = 'approved'")
+        .prepare(
+          `SELECT s.user_id, s.organization_id, s.rate_egp, s.approval_status
+           FROM specialists s JOIN users u ON u.id = s.user_id
+           WHERE s.user_id = ? AND s.approval_status = 'approved' AND u.status = 'active'`
+        )
         .get(resolvedSpecialistId)
       if (!specialist) {
         const err = new Error('Specialist is not available for booking.')

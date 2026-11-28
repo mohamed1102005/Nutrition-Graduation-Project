@@ -292,8 +292,9 @@ async function run() {
     const completeJson = await completeRes.json()
     assert.strictEqual(completeRes.status, 200)
     assert.strictEqual(completeJson.data.onboardingCompleted, true)
-    assert.ok(completeJson.data.planStartDate)
-    ok('POST /api/profile/complete marks onboarding completed and sets planStartDate')
+    // The program clock starts when the first plan is activated, not at sign-up.
+    assert.strictEqual(completeJson.data.planStartDate, null)
+    ok('POST /api/profile/complete marks onboarding completed (planStartDate waits for the first active plan)')
 
     // 18. Verify auth/me reports onboardingCompleted: true
     const meCompletedRes = await fetch(`${baseUrl}/auth/me`, {

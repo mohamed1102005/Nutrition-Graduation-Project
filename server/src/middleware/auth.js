@@ -51,11 +51,16 @@ export function requireAuth(req, res, next) {
       organizationId: user.organization_id || null,
     }
 
-    // Update last_active_at timestamp (best effort)
-    try {
-      db.prepare("UPDATE users SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?").run(user.id)
-    } catch {
-      // Ignore background update errors
+    // Update last_active_at timestamp (best effort). The app polls /api/notifications every
+    // minute in the background; that is a tab being open, not a person using the product,
+    // so it must not count as activity (it made every "active in 7 days" stat meaningless).
+    const isBackgroundPoll = req.method === 'GET' && req.originalUrl.split('?')[0] === '/api/notifications'
+    if (!isBackgroundPoll) {
+      try {
+        db.prepare("UPDATE users SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?").run(user.id)
+      } catch {
+        // Ignore background update errors
+      }
     }
 
     next()

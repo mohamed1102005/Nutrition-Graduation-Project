@@ -12,7 +12,6 @@ import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
 import { toCamelCase } from '../utils/case.js'
-import { cairoToday } from '../utils/time.js'
 
 const router = Router()
 
@@ -68,16 +67,16 @@ const DURATION_MAP = {
   'years': 'years',
 }
 
+// Unknown values return undefined (not the raw text), so a typo becomes a clean 400
+// instead of a database CHECK failure and a 500.
 function normalizeGoal(val) {
   if (!val) return null
-  const key = String(val).toLowerCase().trim()
-  return GOAL_MAP[key] ?? val
+  return GOAL_MAP[String(val).toLowerCase().trim()]
 }
 
 function normalizeActivity(val) {
   if (!val) return null
-  const key = String(val).toLowerCase().trim()
-  return ACTIVITY_MAP[key] ?? val
+  return ACTIVITY_MAP[String(val).toLowerCase().trim()]
 }
 
 function normalizeBodyArea(val) {
@@ -104,6 +103,12 @@ function normalizeDoctorSeen(val) {
 function formatProfileResponse(profileRow, injuryRows) {
   const profile = toCamelCase(profileRow)
   profile.onboardingCompleted = Boolean(profileRow.onboarding_completed)
+  profile.secondaryGoals = profileRow.secondary_goals
+    ? profileRow.secondary_goals.split(',').map((s) => s.trim()).filter(Boolean)
+    : []
+  profile.dislikedFoods = profileRow.disliked_foods
+    ? profileRow.disliked_foods.split(',').map((s) => s.trim()).filter(Boolean)
+    : []
 
   // Convert comma-separated string back to array for front end
   if (typeof profile.allergies === 'string') {
@@ -128,6 +133,8 @@ function formatProfileResponse(profileRow, injuryRows) {
 
 const updateProfileSchema = z.object({
   goal: z.string().optional(),
+  // Everything the client ticked, main goal first. The first becomes `goal`, the rest `secondaryGoals`.
+  goals: z.array(z.string()).max(4).optional(),
   daysPerWeek: z.coerce.number().int().min(1).max(7).optional(),
   age: z.coerce.number().int().min(16).max(100).optional(),
   heightCm: z.coerce.number().min(100).max(250).optional(),
@@ -136,7 +143,8 @@ const updateProfileSchema = z.object({
   dietStyle: z.string().optional(),
   allergies: z.union([z.array(z.string()), z.string()]).optional(),
   mealsPerDay: z.coerce.number().int().min(1).max(8).optional(),
-  dislikedFoods: z.string().optional(),
+  // A comma-separated string or a list of foods (the onboarding form sends a list).
+  dislikedFoods: z.union([z.string(), z.array(z.string())]).optional(),
   phone: z.string().optional(),
   programWeeks: z.coerce.number().int().min(1).max(52).optional(),
   injuries: z
@@ -184,6 +192,19 @@ router.put('/', validate(updateProfileSchema), (req, res) => {
   const userId = req.user.id
   const body = req.body
 
+  // Validate the free-text enums up front: a bad value is a 400, never a database error.
+  const fields = {}
+  const goalList = body.goals ?? (body.goal !== undefined ? [body.goal] : undefined)
+  const goalsNormalized = goalList?.map((g) => normalizeGoal(g))
+  if (goalsNormalized && goalsNormalized.some((g) => !g)) fields.goal = 'Choose a goal from the list.'
+  if (body.activityLevel !== undefined && !normalizeActivity(body.activityLevel)) {
+    fields.activityLevel = 'Choose an activity level from the list.'
+  }
+  if (Object.keys(fields).length > 0) {
+    return res.status(400).json({ error: { code: 'VALIDATION_ERROR', message: 'Some answers are not valid.', fields } })
+  }
+  const uniqueGoals = goalsNormalized ? [...new Set(goalsNormalized)] : undefined
+
   // Ensure row exists
   const existing = db.prepare('SELECT user_id FROM client_profiles WHERE user_id = ?').get(userId)
   if (!existing) {
@@ -195,9 +216,9 @@ router.put('/', validate(updateProfileSchema), (req, res) => {
     const updates = []
     const params = []
 
-    if (body.goal !== undefined) {
-      updates.push('goal = ?')
-      params.push(normalizeGoal(body.goal))
+    if (uniqueGoals) {
+      updates.push('goal = ?', 'secondary_goals = ?')
+      params.push(uniqueGoals[0] ?? null, uniqueGoals.slice(1).join(',') || null)
     }
     if (body.daysPerWeek !== undefined) {
       updates.push('days_per_week = ?')
@@ -234,7 +255,8 @@ router.put('/', validate(updateProfileSchema), (req, res) => {
     }
     if (body.dislikedFoods !== undefined) {
       updates.push('disliked_foods = ?')
-      params.push(body.dislikedFoods)
+      const foods = Array.isArray(body.dislikedFoods) ? body.dislikedFoods : body.dislikedFoods.split(',')
+      params.push(foods.map((f) => f.trim()).filter(Boolean).join(',') || null)
     }
     if (body.phone !== undefined) {
       updates.push('phone = ?')
@@ -260,18 +282,23 @@ router.put('/', validate(updateProfileSchema), (req, res) => {
          VALUES (?, ?, ?, ?, ?, ?)`
       )
 
+      // One row per body area: if the same area arrives twice, keep the worse pain.
+      const byArea = new Map()
       for (const item of body.injuries) {
         const area = normalizeBodyArea(item.bodyArea)
-        if (area) {
-          insertInjury.run(
-            userId,
-            area,
-            item.painLevel,
-            normalizeDuration(item.duration),
-            normalizeDoctorSeen(item.doctorSeen),
-            item.note || null
-          )
-        }
+        if (!area) continue
+        const prev = byArea.get(area)
+        if (!prev || item.painLevel > prev.painLevel) byArea.set(area, item)
+      }
+      for (const [area, item] of byArea) {
+        insertInjury.run(
+          userId,
+          area,
+          item.painLevel,
+          normalizeDuration(item.duration),
+          normalizeDoctorSeen(item.doctorSeen),
+          item.note || null
+        )
       }
     }
   })
@@ -293,15 +320,36 @@ router.put('/', validate(updateProfileSchema), (req, res) => {
 router.post('/complete', (req, res) => {
   const userId = req.user.id
 
-  const today = cairoToday()
+  // Onboarding is only "done" when the answers a specialist needs are actually saved.
+  // (A save that failed on the way here must not be hidden behind a success screen.)
+  const profile = db.prepare('SELECT * FROM client_profiles WHERE user_id = ?').get(userId)
+  const required = {
+    goal: profile?.goal,
+    daysPerWeek: profile?.days_per_week,
+    age: profile?.age,
+    heightCm: profile?.height_cm,
+    weightKg: profile?.weight_kg,
+    activityLevel: profile?.activity_level,
+  }
+  const missing = Object.entries(required).filter(([, v]) => v === null || v === undefined || v === '').map(([k]) => k)
+  if (missing.length > 0) {
+    return res.status(400).json({
+      error: {
+        code: 'ONBOARDING_INCOMPLETE',
+        message: 'Some onboarding answers were not saved. Go back and check them.',
+        fields: Object.fromEntries(missing.map((k) => [k, 'Required'])),
+      },
+    })
+  }
 
+  // plan_start_date is set when the first plan is activated (see specialistPortal), so
+  // "week 3 of 8" counts from the real start of the program, not from sign-up day.
   db.prepare(
     `UPDATE client_profiles
      SET onboarding_completed = 1,
-         plan_start_date = COALESCE(plan_start_date, ?),
          updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
      WHERE user_id = ?`
-  ).run(today, userId)
+  ).run(userId)
 
   const updated = db.prepare('SELECT onboarding_completed, plan_start_date FROM client_profiles WHERE user_id = ?').get(userId)
 

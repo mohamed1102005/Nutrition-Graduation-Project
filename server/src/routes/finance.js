@@ -18,9 +18,11 @@ import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
 import { notify } from '../services/notify.js'
-import { LIVE_SUBSCRIPTION } from '../services/subscriptions.js'
 import { PLATFORM_COMMISSION } from '../services/payments.js'
-import { getSpecialistEarnings, getPlatformEarnings } from '../services/earnings.js'
+import { getSpecialistEarnings } from '../services/earnings.js'
+import { getFinanceMetrics } from '../services/financeSummary.js'
+import { generateOrgInvoice } from '../services/orgBilling.js'
+import { previousMonthPeriod, monthPeriod } from '../utils/time.js'
 import { getWeekStartBucket, addDays, CAIRO_OFFSET_HOURS } from '../analytics/range.js'
 import { cairoToday } from '../utils/time.js'
 
@@ -69,44 +71,10 @@ const byNewest = (a, b) => new Date(b.created_at).getTime() - new Date(a.created
  * High-level financial KPIs, weekly trend line, revenue streams, and recent transactions.
  */
 router.get('/overview', (_req, res) => {
-  // 1. Memberships (paid by individuals; sponsored seats are billed through org invoices)
-  const subStats = db
-    .prepare(
-      `SELECT COUNT(*) AS activeCount, COALESCE(SUM(price_egp), 0) AS mrr
-       FROM subscriptions
-       WHERE (source = 'self' OR source IS NULL) AND ${LIVE_SUBSCRIPTION}`
-    )
-    .get()
-
-  const subscriptionRevenue = db
-    .prepare(`SELECT COALESCE(SUM(price_egp), 0) AS total FROM subscriptions WHERE (source = 'self' OR source IS NULL)`)
-    .get().total
-
-  // 2. Session and package cash actually collected (refunds excluded)
-  const sessionCash = db
-    .prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM payments WHERE status = 'paid'`)
-    .get().total
-
-  // 3. Organization seat invoices
-  const orgRevenue = db.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM org_invoices`).get().total
-
-  // 4. Delivered sessions, commission and specialist liability
-  const earnings = getPlatformEarnings()
-
-  const grossRevenue = subscriptionRevenue + sessionCash + orgRevenue
-  const netPlatformProfit = subscriptionRevenue + orgRevenue + earnings.commission
-  const sessionCashHeld = Math.max(0, sessionCash - earnings.gross)
-
-  const payingClientsCount = db
-    .prepare(
-      `SELECT COUNT(*) AS count FROM (
-         SELECT client_id FROM subscriptions WHERE (source = 'self' OR source IS NULL)
-         UNION
-         SELECT client_id FROM payments WHERE status = 'paid'
-       )`
-    )
-    .get().count
-  const arpu = payingClientsCount > 0 ? Math.round((subscriptionRevenue + sessionCash) / payingClientsCount) : 0
+  // 1-4. Headline numbers (memberships, session cash, org invoices, commission, payouts):
+  // the same function the admin dashboard uses.
+  const metrics = getFinanceMetrics()
+  const { grossRevenue, subscriptionRevenue, sessionRevenue: sessionCash, organizationRevenue: orgRevenue } = metrics
 
   // 5. Revenue streams (share of cash in)
   const pct = (amount) => (grossRevenue > 0 ? Math.round((amount / grossRevenue) * 100) : 0)
@@ -183,22 +151,7 @@ router.get('/overview', (_req, res) => {
 
   res.json({
     data: {
-      metrics: {
-        grossRevenue,
-        mrr: subStats.mrr,
-        subscriptionRevenue,
-        sessionRevenue: sessionCash,
-        organizationRevenue: orgRevenue,
-        sessionCashHeld,
-        commissionEarned: earnings.commission,
-        specialistDisbursed: earnings.paid,
-        specialistPending: earnings.owed,
-        netPlatformProfit,
-        activeSubscribers: subStats.activeCount,
-        completedSessions: earnings.sessions,
-        arpu,
-        commissionRate: PLATFORM_COMMISSION,
-      },
+      metrics,
       weeklyTrend,
       revenueStreams: {
         subscriptions: { amount: subscriptionRevenue, percentage: subPercentage },
@@ -429,6 +382,84 @@ router.get('/subscriptions', (_req, res) => {
       subscribers: subs,
     },
   })
+})
+
+// ── Organization seat invoices ───────────────────────────────────────────────
+
+/**
+ * GET /api/finance/org-invoices
+ * Every invoice the platform has issued to an organization.
+ */
+router.get('/org-invoices', (_req, res) => {
+  const invoices = db
+    .prepare(
+      `SELECT i.id, i.organization_id, o.name AS organization_name, i.period_start, i.period_end,
+              i.seats_billed, i.seat_price_egp, i.amount_egp, i.status, i.reference, i.issued_at, i.paid_at
+       FROM org_invoices i JOIN organizations o ON o.id = i.organization_id
+       ORDER BY i.period_start DESC, o.name ASC`
+    )
+    .all()
+  res.json({ data: { invoices } })
+})
+
+const createInvoiceSchema = z.object({
+  organizationId: z.coerce.number().int().positive(),
+  // Any date inside the month to bill. Defaults to last month. Only finished months can be billed.
+  periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD.').optional(),
+})
+
+/**
+ * POST /api/finance/org-invoices
+ * Issue the seat invoice for one finished month (seats used x the organization's seat price).
+ */
+router.post('/org-invoices', validate(createInvoiceSchema), (req, res) => {
+  const { organizationId, periodStart } = req.body
+  const org = db.prepare('SELECT id FROM organizations WHERE id = ?').get(organizationId)
+  if (!org) {
+    return res.status(404).json({ error: { code: 'ORGANIZATION_NOT_FOUND', message: 'Organization not found.' } })
+  }
+
+  const today = cairoToday()
+  const period = periodStart ? monthPeriod(periodStart) : previousMonthPeriod(today)
+  if (period.end >= today) {
+    return res.status(400).json({
+      error: { code: 'PERIOD_NOT_FINISHED', message: 'You can only invoice a month that has already ended.' },
+    })
+  }
+
+  const existing = db
+    .prepare('SELECT id FROM org_invoices WHERE organization_id = ? AND period_start = ?')
+    .get(organizationId, period.start)
+  if (existing) {
+    return res.status(409).json({
+      error: { code: 'INVOICE_EXISTS', message: 'This month has already been invoiced for this organization.' },
+    })
+  }
+
+  const invoice = generateOrgInvoice(organizationId, period)
+  if (!invoice) {
+    return res.status(409).json({
+      error: { code: 'NO_SEATS_TO_BILL', message: 'The organization had no members in that month, so there is nothing to bill.' },
+    })
+  }
+  res.status(201).json({ data: { invoice } })
+})
+
+/**
+ * PATCH /api/finance/org-invoices/:id/pay
+ * Mark an issued invoice as paid.
+ */
+router.patch('/org-invoices/:id/pay', (req, res) => {
+  const id = Number(req.params.id)
+  const invoice = db.prepare('SELECT id, status FROM org_invoices WHERE id = ?').get(id)
+  if (!invoice) {
+    return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Invoice not found.' } })
+  }
+  if (invoice.status === 'paid') {
+    return res.status(409).json({ error: { code: 'ALREADY_PAID', message: 'This invoice is already paid.' } })
+  }
+  db.prepare("UPDATE org_invoices SET status = 'paid', paid_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?").run(id)
+  res.json({ data: { invoice: db.prepare('SELECT * FROM org_invoices WHERE id = ?').get(id) } })
 })
 
 export default router

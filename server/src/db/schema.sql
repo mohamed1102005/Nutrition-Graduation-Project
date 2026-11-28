@@ -42,6 +42,7 @@ CREATE TABLE users (
 CREATE TABLE client_profiles (
   user_id              INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   goal                 TEXT CHECK (goal IN ('lose_fat', 'build_muscle', 'recover_injury', 'stay_healthy')),
+  secondary_goals      TEXT,                 -- the other goals ticked in onboarding, comma-separated
   days_per_week        INTEGER CHECK (days_per_week BETWEEN 1 AND 7),
   age                  INTEGER CHECK (age BETWEEN 16 AND 100),
   height_cm            REAL,

@@ -56,6 +56,7 @@ import financeRoutes from './routes/finance.js'
 import supportRoutes from './routes/support.js'
 import orgRoutes from './routes/org.js'
 import myRoutes from './routes/my.js'
+import analyticsRoutes from './routes/analytics.js'
 
 import notificationsRoutes from './routes/notifications.js'
 import accountRoutes from './routes/account.js'
@@ -78,6 +79,7 @@ app.use('/api/finance', financeRoutes)
 app.use('/api/support', supportRoutes)
 app.use('/api/org', orgRoutes)
 app.use('/api/my', myRoutes)
+app.use('/api/analytics', analyticsRoutes)
 
 // ── 404 catch-all ───────────────────────────────────────────────────────────
 // Any request that reaches here didn't match a real route.

@@ -27,6 +27,19 @@ const SERVICE_TYPE_MAP = {
   physical_therapist: 'physical_therapist',
 }
 
+/** True once the client has had at least one finished session with this specialist. */
+function hasHadSession(clientId, specialistId) {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM bookings
+         WHERE client_id = ? AND specialist_id = ? AND status IN ('completed', 'no_show')
+         LIMIT 1`
+      )
+      .get(clientId, specialistId)
+  )
+}
+
 const TYPE_TO_SERVICE = {
   trainer: 'move',
   nutritionist: 'eat',
@@ -155,12 +168,10 @@ router.get('/', (req, res) => {
     specialist.packages = getPackages.all(row.id).map(toCamelCase)
     const dbRating = row.avg_rating !== null ? Number(row.avg_rating) : null
     const reviewsCount = Number(row.reviews_count || 0)
-    specialist.rating = dbRating !== null ? dbRating : 4.9
+    // No reviews yet means no rating: the screens show "New", never an invented 4.9.
+    specialist.rating = dbRating
     specialist.reviewsCount = reviewsCount
-    specialist.clientsCount = Math.max(
-      Number(row.distinct_clients_count || 0) + Math.floor((row.sessions_completed || 0) / 12),
-      14
-    )
+    specialist.clientsCount = Number(row.distinct_clients_count || 0)
     return specialist
   })
 
@@ -287,12 +298,9 @@ router.get('/:id', optionalAuth, (req, res) => {
   specialist.service = TYPE_TO_SERVICE[row.type] || 'move'
   const dbRating = row.avg_rating !== null ? Number(row.avg_rating) : null
   const reviewsCount = Number(row.reviews_count || 0)
-  specialist.rating = dbRating !== null ? dbRating : 4.9
+  specialist.rating = dbRating
   specialist.reviewsCount = reviewsCount
-  specialist.clientsCount = Math.max(
-    Number(row.distinct_clients_count || 0) + Math.floor((row.sessions_completed || 0) / 12),
-    14
-  )
+  specialist.clientsCount = Number(row.distinct_clients_count || 0)
   specialist.packages = db
     .prepare(
       `SELECT id, name, description, sessions_count, price_egp
@@ -387,7 +395,7 @@ router.get('/:id/reviews', optionalAuth, (req, res) => {
 
   const totalReviews = reviews.length
   const sumRating = reviews.reduce((acc, r) => acc + r.rating, 0)
-  const averageRating = totalReviews > 0 ? Number((sumRating / totalReviews).toFixed(1)) : 5.0
+  const averageRating = totalReviews > 0 ? Number((sumRating / totalReviews).toFixed(1)) : null
 
   const breakdown = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 }
   for (const r of reviews) {
@@ -396,7 +404,6 @@ router.get('/:id/reviews', optionalAuth, (req, res) => {
     }
   }
 
-  const spRow = db.prepare('SELECT sessions_completed FROM specialists WHERE user_id = ?').get(specialistId)
   const clientsCountRow = db
     .prepare(
       `SELECT COUNT(DISTINCT client_id) AS cnt FROM (
@@ -406,7 +413,7 @@ router.get('/:id/reviews', optionalAuth, (req, res) => {
       )`
     )
     .get(specialistId, specialistId)
-  const clientsCount = Math.max((clientsCountRow?.cnt || 0) + Math.floor((spRow?.sessions_completed || 0) / 12), 14)
+  const clientsCount = clientsCountRow?.cnt || 0
 
   let canReview = false
   let alreadyReviewed = false
@@ -429,31 +436,14 @@ router.get('/:id/reviews', optionalAuth, (req, res) => {
         }
       }
 
-      // Check anti-spam verification:
-      // Client must have booked a session or been in care_team / subscription with this specialist
-      const hasBooking = db
-        .prepare(
-          `SELECT 1 FROM bookings 
-           WHERE client_id = ? AND specialist_id = ? AND status IN ('confirmed', 'completed')
-           LIMIT 1`
-        )
-        .get(clientId, specialistId)
-
-      const inCareTeam = db
-        .prepare(
-          `SELECT 1 FROM care_team 
-           WHERE client_id = ? AND specialist_id = ? AND status = 'active'
-           LIMIT 1`
-        )
-        .get(clientId, specialistId)
-
-      if (hasBooking || inCareTeam) {
+      // Anti-spam: only a client who actually had a session with this specialist may review them
+      // (a booking that has not happened yet, or an assignment alone, is not enough).
+      if (hasHadSession(clientId, specialistId)) {
         canReview = true
         reason = null
       } else {
         canReview = false
-        reason =
-          'Only clients who have booked sessions or worked with this specialist during a subscription can leave a review.'
+        reason = 'You can leave a review after your first completed session with this specialist.'
       }
     }
   }
@@ -500,28 +490,11 @@ router.post('/:id/reviews', requireAuth, requireRole('client'), validate(reviewS
   const clientId = req.user.id
 
   // Verify anti-spam requirement
-  const hasBooking = db
-    .prepare(
-      `SELECT 1 FROM bookings 
-       WHERE client_id = ? AND specialist_id = ? AND status IN ('confirmed', 'completed')
-       LIMIT 1`
-    )
-    .get(clientId, specialistId)
-
-  const inCareTeam = db
-    .prepare(
-      `SELECT 1 FROM care_team 
-       WHERE client_id = ? AND specialist_id = ? AND status = 'active'
-       LIMIT 1`
-    )
-    .get(clientId, specialistId)
-
-  if (!hasBooking && !inCareTeam) {
+  if (!hasHadSession(clientId, specialistId)) {
     return res.status(403).json({
       error: {
         code: 'REVIEW_NOT_ELIGIBLE',
-        message:
-          'Only clients who have booked sessions or worked with this specialist during a subscription can leave a review.',
+        message: 'You can leave a review after your first completed session with this specialist.',
       },
     })
   }

@@ -1,8 +1,11 @@
 // admin.js — Admin platform management routes.
 //
 // Guarded with requireAuth and requireRole('admin').
-// Provides platform overview metrics, recent activity feeds, user management,
-// and specialist credential verification/approval.
+// Provides platform overview metrics (including money), recent activity, user management,
+// organization oversight, and specialist credential verification/approval.
+//
+// Organizations are shown here as accounts and aggregate numbers only. Platform admins,
+// like org admins, never see a member's clinical data through these routes.
 
 import { Router } from 'express'
 import { z } from 'zod'
@@ -12,6 +15,11 @@ import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
 import { notify } from '../services/notify.js'
+import { getFinanceMetrics } from '../services/financeSummary.js'
+import { listOrgInvoices } from '../services/orgBilling.js'
+import { cancelUpcomingForSpecialist } from '../services/bookingLifecycle.js'
+import { generateDefaultSlotsForSpecialist } from '../services/slots.js'
+import { mapTypeToField } from './org.js'
 
 const router = Router()
 
@@ -29,31 +37,36 @@ function getInitials(name = '') {
     .join('')
 }
 
+const forbidden = (res, code, message) => res.status(403).json({ error: { code, message } })
+const notFound = (res, message) => res.status(404).json({ error: { code: 'NOT_FOUND', message } })
+
 /**
  * GET /api/admin/overview
- * Platform statistics and 10 most recent activity items.
+ * Platform statistics, a money snapshot, and the 10 most recent activity items.
  */
 router.get('/overview', (_req, res) => {
-  // 1. Metric counts
-  const usersCount = db.prepare(`SELECT COUNT(*) AS c FROM users`).get().c
-  const activePlansCount = db.prepare(`SELECT COUNT(*) AS c FROM plans WHERE status = 'active'`).get().c
-  const bookingsWeekCount = db
-    .prepare(`SELECT COUNT(*) AS c FROM bookings WHERE created_at >= date('now', '-7 days')`)
-    .get().c
-  const specialistsApproved = db
-    .prepare(`SELECT COUNT(*) AS c FROM specialists WHERE approval_status = 'approved'`)
-    .get().c
-  const specialistsPending = db
-    .prepare(`SELECT COUNT(*) AS c FROM specialists WHERE approval_status = 'pending'`)
-    .get().c
-  const specialistsTotal = db.prepare(`SELECT COUNT(*) AS c FROM specialists`).get().c
+  const count = (sql) => db.prepare(sql).get().c
 
-  // 2. Recent activity feed (derived via UNION across system event tables)
+  const usersCount = count(`SELECT COUNT(*) AS c FROM users`)
+  const activePlansCount = count(`SELECT COUNT(*) AS c FROM plans WHERE status = 'active'`)
+  // Sessions booked in the last 7 days that were not cancelled
+  const bookingsWeekCount = count(
+    `SELECT COUNT(*) AS c FROM bookings WHERE status != 'cancelled' AND created_at >= date('now', '-7 days')`
+  )
+  const specialistsApproved = count(`SELECT COUNT(*) AS c FROM specialists WHERE approval_status = 'approved'`)
+  const specialistsPending = count(`SELECT COUNT(*) AS c FROM specialists WHERE approval_status = 'pending'`)
+  const specialistsTotal = count(`SELECT COUNT(*) AS c FROM specialists`)
+  const orgsCount = count(`SELECT COUNT(*) AS c FROM organizations`)
+  const openTickets = count(`SELECT COUNT(*) AS c FROM support_tickets WHERE status IN ('open', 'in_progress')`)
+
+  const fin = getFinanceMetrics()
+
+  // Recent activity feed (derived via UNION across system event tables)
   const activities = db
     .prepare(
       `SELECT * FROM (
         -- User registrations
-        SELECT 
+        SELECT
           'user_registered' AS type,
           u.name || ' created an account' AS description,
           u.role AS svc_or_role,
@@ -63,7 +76,7 @@ router.get('/overview', (_req, res) => {
         UNION ALL
 
         -- Bookings
-        SELECT 
+        SELECT
           'booking_created' AS type,
           u.name || ' booked a session with ' || sp_u.name AS description,
           sp.type AS svc_or_role,
@@ -76,7 +89,7 @@ router.get('/overview', (_req, res) => {
         UNION ALL
 
         -- Plans updated/created
-        SELECT 
+        SELECT
           'plan_updated' AS type,
           COALESCE(author.name, 'AI Planner') || ' updated ' || p.service || ' plan for ' || client.name AS description,
           p.service AS svc_or_role,
@@ -87,19 +100,20 @@ router.get('/overview', (_req, res) => {
 
         UNION ALL
 
-        -- Subscriptions
-        SELECT 
+        -- Paid memberships (sponsored seats are not purchases)
+        SELECT
           'subscription_created' AS type,
           u.name || ' subscribed to ' || s.plan_name || ' plan' AS description,
-          'move' AS svc_or_role,
+          'platform' AS svc_or_role,
           s.created_at AS timestamp
         FROM subscriptions s
         JOIN users u ON u.id = s.client_id
+        WHERE s.source = 'self'
 
         UNION ALL
 
         -- Specialist applications
-        SELECT 
+        SELECT
           'specialist_application' AS type,
           u.name || ' applied as a ' || sp.type AS description,
           sp.type AS svc_or_role,
@@ -122,6 +136,17 @@ router.get('/overview', (_req, res) => {
         specialists: specialistsTotal,
         approvedSpecialists: specialistsApproved,
         pendingSpecialists: specialistsPending,
+        organizations: orgsCount,
+        openTickets,
+      },
+      finance: {
+        grossRevenue: fin.grossRevenue,
+        netPlatformProfit: fin.netPlatformProfit,
+        mrr: fin.mrr,
+        organizationRevenue: fin.organizationRevenue,
+        organizationUnpaid: fin.organizationUnpaid,
+        specialistPending: fin.specialistPending,
+        specialistDisbursed: fin.specialistDisbursed,
       },
       recentActivity: activities,
     },
@@ -130,34 +155,43 @@ router.get('/overview', (_req, res) => {
 
 /**
  * GET /api/admin/users
- * Lists user accounts with filtering by role and search query (?q=, ?role=, ?status=).
+ * Lists user accounts with filtering by role and search query (?q=, ?role=, ?status=, ?orgId=).
  */
 router.get('/users', (req, res) => {
-  const { q, role, status } = req.query
+  const { q, role, status, orgId } = req.query
 
   let query = `
-    SELECT id, name, email, role, status, created_at, last_active_at
-    FROM users
+    SELECT u.id, u.name, u.email, u.role, u.status, u.created_at, u.last_active_at,
+           u.organization_id, o.name AS organization_name
+    FROM users u
+    LEFT JOIN organizations o ON o.id = u.organization_id
     WHERE 1=1
   `
   const params = []
 
   if (q?.trim()) {
-    query += ` AND (name LIKE ? OR email LIKE ?)`
+    query += ` AND (u.name LIKE ? OR u.email LIKE ?)`
     params.push(`%${q.trim()}%`, `%${q.trim()}%`)
   }
 
   if (role && role !== 'All' && role !== 'all') {
-    query += ` AND LOWER(role) = LOWER(?)`
+    query += ` AND LOWER(u.role) = LOWER(?)`
     params.push(role)
   }
 
   if (status && status !== 'All' && status !== 'all') {
-    query += ` AND LOWER(status) = LOWER(?)`
+    query += ` AND LOWER(u.status) = LOWER(?)`
     params.push(status)
   }
 
-  query += ` ORDER BY created_at DESC`
+  if (orgId === 'none') {
+    query += ` AND u.organization_id IS NULL`
+  } else if (orgId && Number(orgId)) {
+    query += ` AND u.organization_id = ?`
+    params.push(Number(orgId))
+  }
+
+  query += ` ORDER BY u.created_at DESC`
 
   const rows = db.prepare(query).all(...params)
 
@@ -171,6 +205,8 @@ router.get('/users', (req, res) => {
     rawStatus: u.status,
     joined: u.created_at,
     active: u.last_active_at || u.created_at,
+    organizationId: u.organization_id,
+    organizationName: u.organization_name || null,
   }))
 
   res.json({
@@ -188,20 +224,34 @@ const updateUserStatusSchema = z.object({
 
 /**
  * PATCH /api/admin/users/:id/status
- * Suspends or reactivates a user account.
+ * Suspends or reactivates a user account. Suspending a specialist also cancels and refunds
+ * their upcoming sessions, so no client is left booked with someone who cannot show up.
  */
 router.patch('/users/:id/status', validate(updateUserStatusSchema), (req, res) => {
   const userId = Number(req.params.id)
   const { status } = req.body
 
   const existing = db.prepare(`SELECT id, name, email, role, status FROM users WHERE id = ?`).get(userId)
-  if (!existing) {
-    return res.status(404).json({
-      error: { code: 'NOT_FOUND', message: 'User not found.' },
-    })
+  if (!existing) return notFound(res, 'User not found.')
+
+  if (userId === req.user.id && status === 'suspended') {
+    return forbidden(res, 'SELF_SUSPEND', 'You cannot suspend your own account.')
+  }
+  if (existing.role === 'admin' && status === 'suspended') {
+    const otherActiveAdmins = db
+      .prepare(`SELECT COUNT(*) AS c FROM users WHERE role = 'admin' AND status = 'active' AND id != ?`)
+      .get(userId).c
+    if (otherActiveAdmins === 0) {
+      return forbidden(res, 'LAST_ADMIN', 'This is the last active admin. Create another admin first.')
+    }
   }
 
   db.prepare(`UPDATE users SET status = ? WHERE id = ?`).run(status, userId)
+
+  let cancelledSessions = 0
+  if (status === 'suspended' && existing.role === 'specialist') {
+    cancelledSessions = cancelUpcomingForSpecialist(userId, 'is temporarily unavailable')
+  }
 
   const updated = db.prepare(`SELECT id, name, email, role, status FROM users WHERE id = ?`).get(userId)
 
@@ -214,38 +264,52 @@ router.patch('/users/:id/status', validate(updateUserStatusSchema), (req, res) =
         role: updated.role,
         status: updated.status,
       },
+      cancelledSessions,
     },
   })
 })
 
 const updateUserRoleSchema = z.object({
-  role: z.enum(['client', 'specialist', 'admin', 'finance'], {
-    errorMap: () => ({ message: "role must be 'client', 'specialist', 'admin', or 'finance'" }),
+  role: z.enum(['client', 'admin', 'finance'], {
+    errorMap: () => ({ message: "role must be 'client', 'admin', or 'finance'" }),
   }),
 })
 
 /**
  * PATCH /api/admin/users/:id/role
- * Admin updates user role (e.g., assign 'finance' role).
+ * Admin updates a user's role (e.g., assign 'finance').
+ * Specialists and organization accounts keep their role: their records depend on it.
  */
 router.patch('/users/:id/role', validate(updateUserRoleSchema), (req, res) => {
   const userId = Number(req.params.id)
   const { role } = req.body
 
-  if (role === 'org_admin') {
-    return res.status(403).json({
-      error: { code: 'FORBIDDEN', message: 'The org_admin role cannot be assigned by platform admin.' },
-    })
+  const existing = db
+    .prepare(`SELECT id, name, email, role, status, organization_id FROM users WHERE id = ?`)
+    .get(userId)
+  if (!existing) return notFound(res, 'User not found.')
+
+  if (userId === req.user.id) {
+    return forbidden(res, 'SELF_ROLE_CHANGE', 'You cannot change your own role.')
+  }
+  if (existing.organization_id || existing.role === 'org_admin') {
+    return forbidden(res, 'ORG_ACCOUNT', 'Organization accounts are managed by their organization.')
+  }
+  if (existing.role === 'specialist') {
+    return forbidden(
+      res,
+      'SPECIALIST_ROLE_LOCKED',
+      'A specialist keeps their role. Suspend the account instead, or create a new account for the new role.'
+    )
   }
 
-  const existing = db.prepare(`SELECT id, name, email, role, status FROM users WHERE id = ?`).get(userId)
-  if (!existing) {
-    return res.status(404).json({
-      error: { code: 'NOT_FOUND', message: 'User not found.' },
-    })
-  }
-
-  db.prepare(`UPDATE users SET role = ? WHERE id = ?`).run(role, userId)
+  db.transaction(() => {
+    db.prepare(`UPDATE users SET role = ? WHERE id = ?`).run(role, userId)
+    // A client needs a profile row; other roles do not.
+    if (role === 'client') {
+      db.prepare('INSERT OR IGNORE INTO client_profiles (user_id, onboarding_completed) VALUES (?, 0)').run(userId)
+    }
+  })()
   const updated = db.prepare(`SELECT id, name, email, role, status FROM users WHERE id = ?`).get(userId)
 
   res.json({
@@ -261,27 +325,35 @@ router.patch('/users/:id/role', validate(updateUserRoleSchema), (req, res) => {
   })
 })
 
-const createUserSchema = z.object({
-  name: z.string().trim().min(1, 'Name is required.'),
-  email: z.string().trim().email('Valid email address required.'),
-  password: z.string().min(6, 'Password must be at least 6 characters long.'),
-  role: z.enum(['client', 'specialist', 'admin', 'finance'], {
-    errorMap: () => ({ message: "role must be 'client', 'specialist', 'admin', or 'finance'" }),
-  }),
-})
+const createUserSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Name is required.'),
+    email: z.string().trim().email('Valid email address required.'),
+    password: z.string().min(8, 'Password must be at least 8 characters long.'),
+    role: z.enum(['client', 'specialist', 'admin', 'finance'], {
+      errorMap: () => ({ message: "role must be 'client', 'specialist', 'admin', or 'finance'" }),
+    }),
+    // Only used when role is 'specialist'
+    type: z.enum(['trainer', 'nutritionist', 'physical_therapist']).optional(),
+    credentials: z.string().trim().min(1).optional(),
+    rateEgp: z.coerce.number().int().min(1).max(100000).optional(),
+    city: z.string().trim().optional(),
+    bio: z.string().trim().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.role !== 'specialist') return
+    for (const key of ['type', 'credentials', 'rateEgp']) {
+      if (v[key] === undefined) ctx.addIssue({ code: 'custom', path: [key], message: `${key} is required for a specialist.` })
+    }
+  })
 
 /**
  * POST /api/admin/users
- * Admin creates a new user account directly with specified role.
+ * Admin creates a new user account directly with the given role.
+ * A specialist created here is approved immediately and gets bookable default slots.
  */
 router.post('/users', validate(createUserSchema), (req, res) => {
-  const { name, email, password, role } = req.body
-
-  if (role === 'org_admin') {
-    return res.status(403).json({
-      error: { code: 'FORBIDDEN', message: 'The org_admin role cannot be created by platform admin.' },
-    })
-  }
+  const { name, email, password, role, type, credentials, rateEgp, city, bio } = req.body
 
   const existing = db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(email)
   if (existing) {
@@ -293,20 +365,23 @@ router.post('/users', validate(createUserSchema), (req, res) => {
   const passwordHash = bcrypt.hashSync(password, 10)
 
   const result = db.transaction(() => {
-    const info = db.prepare(`
-      INSERT INTO users (name, email, password_hash, role, status)
-      VALUES (?, ?, ?, ?, 'active')
-    `).run(name, email, passwordHash, role)
+    const info = db
+      .prepare(
+        `INSERT INTO users (name, email, password_hash, role, status)
+         VALUES (?, ?, ?, ?, 'active')`
+      )
+      .run(name, email, passwordHash, role)
 
     const newUserId = Number(info.lastInsertRowid)
 
     if (role === 'client') {
       db.prepare('INSERT INTO client_profiles (user_id, onboarding_completed) VALUES (?, 0)').run(newUserId)
     } else if (role === 'specialist') {
-      db.prepare(`
-        INSERT INTO specialists (user_id, type, credentials, approval_status, rate_egp)
-        VALUES (?, 'trainer', 'Specialist staff', 'approved', 400)
-      `).run(newUserId)
+      db.prepare(
+        `INSERT INTO specialists (user_id, type, credentials, bio, city, approval_status, rate_egp)
+         VALUES (?, ?, ?, ?, ?, 'approved', ?)`
+      ).run(newUserId, type, credentials, bio || null, city || 'Cairo', rateEgp)
+      generateDefaultSlotsForSpecialist(newUserId)
     }
 
     return db.prepare('SELECT id, name, email, role, status, created_at FROM users WHERE id = ?').get(newUserId)
@@ -334,7 +409,7 @@ router.get('/specialists', (req, res) => {
   const { status } = req.query
 
   let query = `
-    SELECT 
+    SELECT
       s.user_id AS id,
       u.name,
       u.email,
@@ -433,22 +508,35 @@ const updateApprovalSchema = z.object({
 /**
  * PATCH /api/admin/specialists/:id/approval
  * Approves or rejects a specialist's license application.
+ * Approval needs a session rate (otherwise clients could book them for free); rejecting
+ * someone who was already approved cancels and refunds their upcoming sessions.
  */
 router.patch('/specialists/:id/approval', validate(updateApprovalSchema), (req, res) => {
   const specialistId = Number(req.params.id)
   const { status, reason } = req.body
 
   const existing = db
-    .prepare(`SELECT user_id, approval_status FROM specialists WHERE user_id = ?`)
+    .prepare(`SELECT user_id, approval_status, rate_egp, organization_id FROM specialists WHERE user_id = ?`)
     .get(specialistId)
 
-  if (!existing) {
-    return res.status(404).json({
-      error: { code: 'NOT_FOUND', message: 'Specialist not found.' },
+  if (!existing) return notFound(res, 'Specialist not found.')
+
+  if (status === 'approved' && !existing.organization_id && !(existing.rate_egp > 0)) {
+    return res.status(400).json({
+      error: {
+        code: 'RATE_REQUIRED',
+        message: 'This specialist has no session rate. Ask them to set one in their profile before approving.',
+      },
     })
   }
 
   db.prepare(`UPDATE specialists SET approval_status = ? WHERE user_id = ?`).run(status, specialistId)
+
+  let cancelledSessions = 0
+  if (status === 'rejected' && existing.approval_status === 'approved') {
+    cancelledSessions = cancelUpcomingForSpecialist(specialistId, 'is no longer available on Rebound')
+  }
+
   notify(
     specialistId,
     'approval_decision',
@@ -475,9 +563,186 @@ router.patch('/specialists/:id/approval', validate(updateApprovalSchema), (req, 
         type: updated.type,
         approvalStatus: updated.approval_status,
       },
+      cancelledSessions,
     },
   })
 })
 
-export default router
+// ── Organizations ────────────────────────────────────────────────────────────
 
+const ORG_SUMMARY_SQL = `
+  SELECT o.id, o.name, o.type, o.status, o.seat_limit, o.seat_price_egp, o.invite_code, o.created_at,
+    (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id AND u.role = 'client') AS seats_used,
+    (SELECT COUNT(*) FROM specialists s WHERE s.organization_id = o.id) AS specialist_count,
+    (SELECT COALESCE(SUM(amount_egp), 0) FROM org_invoices i WHERE i.organization_id = o.id) AS invoiced_egp,
+    (SELECT COALESCE(SUM(amount_egp), 0) FROM org_invoices i WHERE i.organization_id = o.id AND i.status = 'issued') AS unpaid_egp,
+    (SELECT u.name FROM users u WHERE u.organization_id = o.id AND u.role = 'org_admin' ORDER BY u.id LIMIT 1) AS admin_name,
+    (SELECT u.email FROM users u WHERE u.organization_id = o.id AND u.role = 'org_admin' ORDER BY u.id LIMIT 1) AS admin_email
+  FROM organizations o`
+
+function shapeOrg(o) {
+  return {
+    id: o.id,
+    name: o.name,
+    type: o.type,
+    status: o.status,
+    seatLimit: o.seat_limit,
+    seatsUsed: o.seats_used,
+    seatPriceEgp: o.seat_price_egp,
+    specialistCount: o.specialist_count,
+    invoicedEgp: o.invoiced_egp,
+    unpaidEgp: o.unpaid_egp,
+    monthlyRunRateEgp: o.seats_used * o.seat_price_egp,
+    adminName: o.admin_name,
+    adminEmail: o.admin_email,
+    createdAt: o.created_at,
+  }
+}
+
+/**
+ * GET /api/admin/orgs
+ * Every organization with seat use, billing and its admin contact. Aggregates only.
+ */
+router.get('/orgs', (req, res) => {
+  const q = req.query.q?.trim().toLowerCase()
+  let rows = db.prepare(`${ORG_SUMMARY_SQL} ORDER BY o.created_at DESC`).all().map(shapeOrg)
+  if (q) {
+    rows = rows.filter((o) => o.name.toLowerCase().includes(q) || (o.adminEmail || '').toLowerCase().includes(q))
+  }
+  res.json({
+    data: {
+      organizations: rows,
+      totals: {
+        organizations: rows.length,
+        seatsUsed: rows.reduce((a, o) => a + o.seatsUsed, 0),
+        seatLimit: rows.reduce((a, o) => a + o.seatLimit, 0),
+        monthlyRunRateEgp: rows.reduce((a, o) => a + o.monthlyRunRateEgp, 0),
+        invoicedEgp: rows.reduce((a, o) => a + o.invoicedEgp, 0),
+        unpaidEgp: rows.reduce((a, o) => a + o.unpaidEgp, 0),
+      },
+    },
+  })
+})
+
+/**
+ * GET /api/admin/orgs/:id
+ * One organization: billing history, specialists and engagement counts.
+ * Never includes member names tied to health data, plans, notes or injuries.
+ */
+router.get('/orgs/:id', (req, res) => {
+  const id = Number(req.params.id)
+  const row = db.prepare(`${ORG_SUMMARY_SQL} WHERE o.id = ?`).get(id)
+  if (!row) return notFound(res, 'Organization not found.')
+
+  const one = (sql, ...p) => db.prepare(sql).get(...p).c
+
+  const membersWithSpecialist = one(
+    `SELECT COUNT(DISTINCT ct.client_id) AS c FROM care_team ct
+     JOIN users u ON u.id = ct.client_id
+     WHERE u.organization_id = ? AND u.role = 'client' AND ct.status = 'active'`,
+    id
+  )
+  const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString()
+  const activeMembers = one(
+    `SELECT COUNT(*) AS c FROM users WHERE organization_id = ? AND role = 'client' AND last_active_at >= ?`,
+    id,
+    sevenDaysAgo
+  )
+  const sessionsDelivered = one(
+    `SELECT COUNT(*) AS c FROM bookings b JOIN users u ON u.id = b.client_id
+     WHERE u.organization_id = ? AND b.status IN ('completed', 'no_show')`,
+    id
+  )
+  const sessionsUpcoming = one(
+    `SELECT COUNT(*) AS c FROM bookings b JOIN users u ON u.id = b.client_id
+     WHERE u.organization_id = ? AND b.status = 'confirmed'`,
+    id
+  )
+
+  const specialists = db
+    .prepare(
+      `SELECT s.user_id, u.name, s.type,
+              (SELECT COUNT(*) FROM care_team ct WHERE ct.specialist_id = s.user_id AND ct.status = 'active') AS active_clients
+       FROM specialists s JOIN users u ON u.id = s.user_id
+       WHERE s.organization_id = ? ORDER BY u.name`
+    )
+    .all(id)
+    .map((s) => ({
+      specialistId: s.user_id,
+      name: s.name,
+      type: s.type,
+      field: mapTypeToField(s.type),
+      activeClientCount: s.active_clients,
+    }))
+
+  res.json({
+    data: {
+      organization: {
+        ...shapeOrg(row),
+        inviteCode: row.invite_code,
+        membersWithSpecialist,
+        membersWithoutSpecialist: Math.max(0, row.seats_used - membersWithSpecialist),
+        activeMembersLast7Days: activeMembers,
+        sessionsDelivered,
+        sessionsUpcoming,
+      },
+      specialists,
+      invoices: listOrgInvoices(id).map((i) => ({
+        id: i.id,
+        periodStart: i.period_start,
+        periodEnd: i.period_end,
+        seatsBilled: i.seats_billed,
+        seatPriceEgp: i.seat_price_egp,
+        amountEgp: i.amount_egp,
+        status: i.status,
+        reference: i.reference,
+        issuedAt: i.issued_at,
+        paidAt: i.paid_at,
+      })),
+    },
+  })
+})
+
+const updateOrgSchema = z
+  .object({
+    seatLimit: z.coerce.number().int().min(1).max(5000).optional(),
+    seatPriceEgp: z.coerce.number().int().min(0).max(100000).optional(),
+    status: z.enum(['active', 'suspended']).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, 'Nothing to update.')
+
+/**
+ * PATCH /api/admin/orgs/:id
+ * Change the seat limit or monthly seat price, or suspend an organization
+ * (a suspended organization accepts no new members).
+ */
+router.patch('/orgs/:id', validate(updateOrgSchema), (req, res) => {
+  const id = Number(req.params.id)
+  const org = db.prepare('SELECT id FROM organizations WHERE id = ?').get(id)
+  if (!org) return notFound(res, 'Organization not found.')
+
+  const { seatLimit, seatPriceEgp, status } = req.body
+
+  if (seatLimit !== undefined) {
+    const used = db
+      .prepare("SELECT COUNT(*) AS c FROM users WHERE organization_id = ? AND role = 'client'")
+      .get(id).c
+    if (seatLimit < used) {
+      return res.status(409).json({
+        error: { code: 'SEAT_LIMIT_BELOW_USAGE', message: `${used} seats are already in use. Remove members first or choose a higher limit.` },
+      })
+    }
+  }
+
+  db.prepare(
+    `UPDATE organizations SET
+       seat_limit = COALESCE(?, seat_limit),
+       seat_price_egp = COALESCE(?, seat_price_egp),
+       status = COALESCE(?, status)
+     WHERE id = ?`
+  ).run(seatLimit ?? null, seatPriceEgp ?? null, status ?? null, id)
+
+  res.json({ data: { organization: shapeOrg(db.prepare(`${ORG_SUMMARY_SQL} WHERE o.id = ?`).get(id)) } })
+})
+
+export default router

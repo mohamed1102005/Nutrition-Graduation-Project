@@ -12,6 +12,13 @@ import db from '../db/connection.js'
 import { requireAuth } from '../middleware/auth.js'
 import { requireOrgAdmin } from '../middleware/requireOrgAdmin.js'
 import { validate } from '../middleware/validate.js'
+import { generateDefaultSlotsForSpecialist } from '../services/slots.js'
+import { notify } from '../services/notify.js'
+import { listOrgInvoices } from '../services/orgBilling.js'
+import { cancelBookingWithRefund } from '../services/payments.js'
+import { cancelUpcomingForSpecialist } from '../services/bookingLifecycle.js'
+import { MIN_COHORT } from '../analytics/privacy.js'
+import { generateInviteCode } from './auth.js'
 
 const router = Router()
 
@@ -27,39 +34,20 @@ export function mapTypeToField(type) {
   return type
 }
 
-const SLOT_TIMES = ['10:00', '12:30', '15:00', '17:30']
 
-/**
- * Generate default availability slots for the next 14 weekdays for a newly
- * created org specialist, mirroring the seed logic so org members can book.
- */
-function generateDefaultSlotsForSpecialist(specialistId) {
-  const insertSlotStmt = db.prepare(`
-    INSERT OR IGNORE INTO availability_slots (specialist_id, starts_at, ends_at, is_booked)
-    VALUES (?, ?, ?, 0)
-  `)
-
-  for (let offset = 0; offset < 14; offset++) {
-    const d = new Date()
-    d.setDate(d.getDate() + offset)
-    const dow = d.getDay() // 0=Sun, 5=Fri, 6=Sat
-
-    // Friday is day off in Egypt — skip it
-    if (dow === 5) continue
-
-    const count = (specialistId + offset) % 3 === 0 ? 3 : 4
-    for (let i = 0; i < count; i++) {
-      const [h, m] = SLOT_TIMES[i].split(':').map(Number)
-      const start = new Date(d)
-      start.setHours(h, m, 0, 0)
-      const end = new Date(start)
-      end.setMinutes(end.getMinutes() + 30)
-
-      const startIso = start.toISOString().replace(/\.\d{3}Z$/, 'Z')
-      const endIso = end.toISOString().replace(/\.\d{3}Z$/, 'Z')
-      insertSlotStmt.run(specialistId, startIso, endIso)
-    }
-  }
+/** Cancel the member's confirmed upcoming sessions with one specialist. Returns how many. */
+function cancelMemberSessionsWith(clientId, specialistId) {
+  const rows = db
+    .prepare(
+      `SELECT b.id FROM bookings b
+       JOIN availability_slots s ON s.id = b.slot_id
+       WHERE b.client_id = ? AND b.specialist_id = ? AND b.status = 'confirmed'
+         AND s.starts_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')`
+    )
+    .all(clientId, specialistId)
+  let n = 0
+  for (const r of rows) if (cancelBookingWithRefund(r.id)) n++
+  return n
 }
 
 // ── Validation Schemas ──────────────────────────────────────────────────────
@@ -392,6 +380,16 @@ router.post('/assignments', validate(createAssignmentSchema), (req, res) => {
 
   assignTx()
 
+  // Tell both sides. Before this the member waited with no idea anyone had been assigned.
+  notify(
+    memberId,
+    'specialist_assigned',
+    'You have a new specialist',
+    `${specialist.name} (${targetField}) was assigned to you by ${req.user.name}. You can book your sessions now.`,
+    '/app/my-specialists'
+  )
+  notify(specialistId, 'client_assigned', 'New client assigned', `${member.name} was assigned to you.`, `/app/clients/${memberId}`)
+
   res.status(201).json({
     data: {
       assignment: {
@@ -454,10 +452,25 @@ router.patch('/assignments/:clientId/:specialistId/end', (req, res) => {
   }
 
   const endedAt = new Date().toISOString()
-  db.prepare("UPDATE care_team SET status = 'ended', ended_at = ? WHERE client_id = ? AND specialist_id = ?").run(
-    endedAt,
+  // The specialist loses access to this member, so upcoming sessions between them are
+  // cancelled too (a session the specialist could not prepare for helps nobody).
+  const cancelledSessions = db.transaction(() => {
+    db.prepare("UPDATE care_team SET status = 'ended', ended_at = ? WHERE client_id = ? AND specialist_id = ?").run(
+      endedAt,
+      clientId,
+      specialistId
+    )
+    return cancelMemberSessionsWith(clientId, specialistId)
+  })()
+
+  notify(
     clientId,
-    specialistId
+    'assignment_ended',
+    'A specialist was unassigned',
+    cancelledSessions > 0
+      ? `Your organization ended this assignment and ${cancelledSessions} upcoming session(s) were cancelled.`
+      : 'Your organization ended this assignment.',
+    '/app/my-specialists'
   )
 
   res.json({
@@ -467,7 +480,215 @@ router.patch('/assignments/:clientId/:specialistId/end', (req, res) => {
         specialistId,
         status: 'ended',
         endedAt,
+        cancelledSessions,
       },
+    },
+  })
+})
+
+/**
+ * POST /api/org/members/:id/remove
+ * Takes a member out of the organization and frees their seat. The sponsored membership
+ * ends, their assignments end, and upcoming sessions with organization specialists are
+ * cancelled. Their account (and history) stays: they simply become an individual client.
+ */
+router.post('/members/:id/remove', (req, res) => {
+  const memberId = Number(req.params.id)
+  const member = db.prepare('SELECT id, name, role, organization_id FROM users WHERE id = ?').get(memberId)
+  if (!member || member.role !== 'client' || member.organization_id !== req.orgId) {
+    return res.status(404).json({
+      error: { code: 'MEMBER_NOT_FOUND', message: 'Member not found in your organization.' },
+    })
+  }
+
+  const result = db.transaction(() => {
+    const links = db
+      .prepare(
+        `SELECT ct.specialist_id FROM care_team ct
+         JOIN specialists s ON s.user_id = ct.specialist_id
+         WHERE ct.client_id = ? AND s.organization_id = ?`
+      )
+      .all(memberId, req.orgId)
+
+    let cancelledSessions = 0
+    for (const l of links) cancelledSessions += cancelMemberSessionsWith(memberId, l.specialist_id)
+
+    db.prepare(
+      `UPDATE care_team SET status = 'ended', ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+       WHERE client_id = ? AND status = 'active'
+         AND specialist_id IN (SELECT user_id FROM specialists WHERE organization_id = ?)`
+    ).run(memberId, req.orgId)
+
+    db.prepare("UPDATE subscriptions SET status = 'cancelled' WHERE client_id = ? AND source = 'organization' AND status = 'active'").run(memberId)
+    db.prepare('UPDATE users SET organization_id = NULL WHERE id = ?').run(memberId)
+    return { cancelledSessions, specialistIds: links.map((l) => l.specialist_id) }
+  })()
+
+  notify(
+    memberId,
+    'org_membership_ended',
+    'Your organization membership ended',
+    'Your sponsored access has ended. You can keep your account and subscribe on your own to continue.',
+    '/app/today'
+  )
+  for (const sid of result.specialistIds) {
+    notify(sid, 'client_unassigned', 'A client was removed', `${member.name} is no longer a member of the organization.`, '/app/clients')
+  }
+
+  res.json({ data: { removed: true, memberId, cancelledSessions: result.cancelledSessions } })
+})
+
+/**
+ * POST /api/org/invite-code/rotate
+ * Replaces the invite code (use when it leaked). Existing members are unaffected.
+ */
+router.post('/invite-code/rotate', (req, res) => {
+  let code = generateInviteCode()
+  let attempts = 0
+  while (db.prepare('SELECT 1 FROM organizations WHERE invite_code = ?').get(code)) {
+    code = generateInviteCode()
+    if (++attempts > 20) throw new Error('Could not generate unique invite code.')
+  }
+  db.prepare('UPDATE organizations SET invite_code = ? WHERE id = ?').run(code, req.orgId)
+  res.json({ data: { inviteCode: code } })
+})
+
+const seatRequestSchema = z.object({
+  seats: z.coerce.number().int().min(1).max(5000),
+  note: z.string().trim().max(500).optional(),
+})
+
+/**
+ * POST /api/org/seat-request
+ * Asks the platform team for a higher seat limit. Seats are billed, so the org cannot
+ * raise the limit itself: every platform admin is notified instead.
+ */
+router.post('/seat-request', validate(seatRequestSchema), (req, res) => {
+  const org = db.prepare('SELECT name, seat_limit FROM organizations WHERE id = ?').get(req.orgId)
+  const { seats, note } = req.body
+  const admins = db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'active'").all()
+  for (const a of admins) {
+    notify(
+      a.id,
+      'seat_request',
+      `${org.name} wants ${seats} seats`,
+      `Current limit ${org.seat_limit}. Requested by ${req.user.name}.${note ? ` Note: ${note}` : ''}`,
+      `/app/orgs/${req.orgId}`
+    )
+  }
+  res.status(202).json({ data: { requested: true, seats } })
+})
+
+/**
+ * POST /api/org/specialists/:id/deactivate  |  /activate
+ * Stops (or resumes) an organization specialist. Deactivating cancels their upcoming
+ * sessions, ends their assignments and hides them from bookings.
+ */
+for (const action of ['deactivate', 'activate']) {
+  router.post(`/specialists/:id/${action}`, (req, res) => {
+    const specialistId = Number(req.params.id)
+    const specialist = db
+      .prepare('SELECT user_id, organization_id FROM specialists WHERE user_id = ?')
+      .get(specialistId)
+    if (!specialist || specialist.organization_id !== req.orgId) {
+      return res.status(404).json({
+        error: { code: 'SPECIALIST_NOT_FOUND', message: 'Specialist not found in your organization.' },
+      })
+    }
+
+    let cancelledSessions = 0
+    if (action === 'deactivate') {
+      db.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").run(specialistId)
+      cancelledSessions = cancelUpcomingForSpecialist(specialistId, 'is no longer available')
+      const linked = db
+        .prepare("SELECT client_id FROM care_team WHERE specialist_id = ? AND status = 'active'")
+        .all(specialistId)
+      db.prepare(
+        `UPDATE care_team SET status = 'ended', ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE specialist_id = ? AND status = 'active'`
+      ).run(specialistId)
+      for (const l of linked) {
+        notify(l.client_id, 'assignment_ended', 'A specialist was unassigned', 'Your organization will assign you someone new.', '/app/my-specialists')
+      }
+    } else {
+      db.prepare("UPDATE users SET status = 'active' WHERE id = ?").run(specialistId)
+    }
+
+    res.json({ data: { specialistId, active: action === 'activate', cancelledSessions } })
+  })
+}
+
+/**
+ * GET /api/org/billing
+ * What this organization pays the platform: seat price, this month's running cost,
+ * invoice history, and a cost per active member. Money and counts only.
+ */
+router.get('/billing', (req, res) => {
+  const org = db
+    .prepare('SELECT name, seat_limit, seat_price_egp, status FROM organizations WHERE id = ?')
+    .get(req.orgId)
+  if (!org) {
+    return res.status(404).json({ error: { code: 'ORGANIZATION_NOT_FOUND', message: 'Organization not found.' } })
+  }
+
+  const one = (sql, ...p) => db.prepare(sql).get(...p).c
+  const seatsUsed = one("SELECT COUNT(*) AS c FROM users WHERE organization_id = ? AND role = 'client'", req.orgId)
+  const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString()
+  const activeMembers = one(
+    "SELECT COUNT(*) AS c FROM users WHERE organization_id = ? AND role = 'client' AND last_active_at >= ?",
+    req.orgId,
+    sevenDaysAgo
+  )
+  const sessionsDelivered = one(
+    `SELECT COUNT(*) AS c FROM bookings b JOIN users u ON u.id = b.client_id
+     WHERE u.organization_id = ? AND b.status IN ('completed', 'no_show')`,
+    req.orgId
+  )
+  const sessionsUpcoming = one(
+    `SELECT COUNT(*) AS c FROM bookings b JOIN users u ON u.id = b.client_id
+     WHERE u.organization_id = ? AND b.status = 'confirmed'`,
+    req.orgId
+  )
+
+  const invoices = listOrgInvoices(req.orgId).map((i) => ({
+    id: i.id,
+    periodStart: i.period_start,
+    periodEnd: i.period_end,
+    seatsBilled: i.seats_billed,
+    seatPriceEgp: i.seat_price_egp,
+    amountEgp: i.amount_egp,
+    status: i.status,
+    reference: i.reference,
+    issuedAt: i.issued_at,
+    paidAt: i.paid_at,
+  }))
+
+  const runRate = seatsUsed * org.seat_price_egp
+  // Fewer than 5 members: any per-member average could point at one person, so hide it.
+  const smallCohort = seatsUsed < MIN_COHORT
+
+  res.json({
+    data: {
+      organizationName: org.name,
+      status: org.status,
+      seatPriceEgp: org.seat_price_egp,
+      seatLimit: org.seat_limit,
+      seatsUsed,
+      monthlyRunRateEgp: runRate,
+      maxMonthlyEgp: org.seat_limit * org.seat_price_egp,
+      totals: {
+        invoicedEgp: invoices.reduce((a, i) => a + i.amountEgp, 0),
+        paidEgp: invoices.filter((i) => i.status === 'paid').reduce((a, i) => a + i.amountEgp, 0),
+        unpaidEgp: invoices.filter((i) => i.status === 'issued').reduce((a, i) => a + i.amountEgp, 0),
+      },
+      usage: {
+        activeMembersLast7Days: smallCohort ? null : activeMembers,
+        sessionsDelivered,
+        sessionsUpcoming,
+        costPerActiveMemberEgp: smallCohort || activeMembers === 0 ? null : Math.round(runRate / activeMembers),
+        suppressed: smallCohort,
+      },
+      invoices,
     },
   })
 })
@@ -523,7 +744,7 @@ router.get('/stats', (req, res) => {
       SELECT COUNT(p.id) AS count
       FROM plans p
       JOIN users u ON u.id = p.client_id
-      WHERE u.organization_id = ? AND (
+      WHERE u.organization_id = ? AND p.status = 'active' AND (
         (p.updated_at IS NOT NULL AND p.updated_at >= ?) OR
         (p.created_at IS NOT NULL AND p.created_at >= ?)
       )

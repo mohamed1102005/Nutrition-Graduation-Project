@@ -224,7 +224,8 @@ async function runTests() {
   const rev = computeRevenue(testDb, sysAdminAnalytics.range.from, sysAdminAnalytics.range.to)
   assert.ok(typeof rev.allTimeGrossRevenue === 'number' && rev.allTimeGrossRevenue > 0, 'All-time gross revenue must be positive')
 
-  // Execute finance.js overview query directly
+  // finance.js "gross revenue" = cash in = paid memberships + session/package payments
+  // (net of refunds) + organization seat invoices.
   const subRevFinance = testDb.prepare(`
     SELECT COALESCE(SUM(price_egp), 0) AS total
     FROM subscriptions
@@ -232,12 +233,14 @@ async function runTests() {
   `).get()?.total ?? 0
 
   const sessRevFinance = testDb.prepare(`
-    SELECT COALESCE(SUM(price_egp), 0) AS total
-    FROM bookings
-    WHERE status = 'completed'
+    SELECT COALESCE(SUM(amount_egp), 0) AS total
+    FROM payments
+    WHERE status = 'paid'
   `).get()?.total ?? 0
 
-  const financeOverviewGross = subRevFinance + sessRevFinance
+  const orgRevFinance = testDb.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM org_invoices`).get()?.total ?? 0
+
+  const financeOverviewGross = subRevFinance + sessRevFinance + orgRevFinance
   assert.strictEqual(rev.allTimeGrossRevenue, financeOverviewGross, 'metrics.js allTimeGrossRevenue must exactly equal finance overview revenue')
   console.log(`     ✓ Revenue query matched finance.js exactly: ${rev.allTimeGrossRevenue} EGP.`)
 
