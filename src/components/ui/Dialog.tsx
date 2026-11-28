@@ -16,6 +16,10 @@ export function Dialog({
   side?: boolean
 }) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  // Callers pass inline handlers; keep the latest in a ref so the effect below
+  // doesn't re-run (and re-focus the first field) on every re-render.
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   let isRtl = false
   let closeAria = 'Close'
   try {
@@ -33,7 +37,7 @@ export function Dialog({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose()
+        onCloseRef.current()
         return
       }
       if (e.key === 'Tab' && dialogRef.current) {
@@ -70,7 +74,7 @@ export function Dialog({
       document.removeEventListener('keydown', handleKeyDown)
       clearTimeout(timer)
     }
-  }, [open, onClose])
+  }, [open])
 
   if (!open) return null
 
