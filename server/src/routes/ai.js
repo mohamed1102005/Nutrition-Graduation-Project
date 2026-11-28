@@ -31,6 +31,8 @@ const generatePlanRequestSchema = z.object({
       })
     )
     .optional(),
+  // Free-text injury notes from the client, e.g. "knee rehab, squats limited to 60 degrees".
+  injuryNotes: z.string().max(500).optional(),
   equipment: z.union([z.array(z.string()), z.string()]).optional(),
   diet: z.string().optional(),
   allergies: z.union([z.array(z.string()), z.string()]).optional(),
@@ -48,11 +50,20 @@ router.post('/plan', validate(generatePlanRequestSchema), asyncHandler(async (re
   const clientId = req.user.id
   const input = req.body
 
-  // If injuries weren't explicitly passed in body, fetch client's registered injuries
-  if (!input.injuries || input.injuries.length === 0) {
-    const existingInjuries = db.prepare('SELECT body_area, pain_level FROM injuries WHERE client_id = ?').all(clientId)
-    input.injuries = existingInjuries.map((i) => ({ bodyArea: i.body_area, painLevel: i.pain_level }))
+  // Merge the injuries on file with whatever the form sent. The client can add to them,
+  // but cannot hide a registered injury, and the higher pain level always wins.
+  const byArea = new Map()
+  const addInjury = (bodyArea, painLevel) => {
+    const key = String(bodyArea || '').trim().toLowerCase()
+    if (!key) return
+    const prev = byArea.get(key)
+    if (!prev || painLevel > prev.painLevel) byArea.set(key, { bodyArea, painLevel })
   }
+  db.prepare('SELECT body_area, pain_level FROM injuries WHERE client_id = ?')
+    .all(clientId)
+    .forEach((i) => addInjury(i.body_area, Number(i.pain_level) || 0))
+  ;(input.injuries || []).forEach((i) => addInjury(i.bodyArea, Number(i.painLevel) || 0))
+  input.injuries = Array.from(byArea.values())
 
   // If diet / allergies weren't passed, check client profile
   const profile = db.prepare('SELECT diet_style, allergies, disliked_foods, goal, days_per_week FROM client_profiles WHERE user_id = ?').get(clientId)
