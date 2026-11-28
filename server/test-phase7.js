@@ -116,9 +116,16 @@ async function run() {
 
     r = await call('POST', '/checkout', fresh.token, { planName: 'Starter', method: 'card' })
     assert.strictEqual(r.status, 201)
+    // Specialists are assigned, never picked: booking someone off the care team is refused.
+    r = await call('POST', '/bookings', fresh.token, { specialistId: monaId, slotId, sessionType: 'video' })
+    assert.strictEqual(r.status, 403)
+    assert.strictEqual(r.json.error.code, 'NOT_ON_CARE_TEAM')
+    ok('A subscribed client cannot book a specialist who is not on their care team (403)')
+    db.prepare("UPDATE care_team SET status = 'ended' WHERE client_id = ?").run(fresh.user.id)
+    db.prepare("INSERT INTO care_team (client_id, specialist_id, status) VALUES (?, ?, 'active')").run(fresh.user.id, monaId)
     r = await call('POST', '/bookings', fresh.token, { specialistId: monaId, slotId, sessionType: 'video' })
     assert.strictEqual(r.status, 201)
-    ok('Booking works after checkout')
+    ok('Booking works after checkout once the specialist is on the care team')
 
     r = await call('POST', '/checkout/cancel', fresh.token)
     assert.strictEqual(r.status, 200)

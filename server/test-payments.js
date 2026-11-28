@@ -43,6 +43,11 @@ async function run() {
     assert.ok(r.json.data.subscription.expiresAt, 'a paid membership has an expiry date')
     ok('A paid membership expires after 30 days')
 
+    // Clients no longer pick specialists: the platform matched one at checkout. These checks are
+    // about money, so make Karim this client's trainer (test-care-team.js covers the matching).
+    db.prepare("UPDATE care_team SET status = 'ended' WHERE client_id = ?").run(client.user.id)
+    db.prepare("INSERT INTO care_team (client_id, specialist_id, status) VALUES (?, ?, 'active')").run(client.user.id, karimId)
+
     const spec = (await call('GET', `/specialists/${karimId}`, client.token)).json.data.specialist
     const rate = spec.rateEgp
     const pkg = spec.packages.find((p) => p.sessionsCount > 1)
@@ -72,8 +77,8 @@ async function run() {
     assert.strictEqual(pay.status, 'refunded')
     assert.ok(pay.refunded_at)
     const care = db.prepare("SELECT status FROM care_team WHERE client_id = ? AND specialist_id = ?").get(client.user.id, karimId)
-    assert.strictEqual(care.status, 'ended', 'cancelling the only booking removes the specialist from the care team')
-    ok('Cancelling refunds the payment and ends the care-team link')
+    assert.strictEqual(care.status, 'active', 'an assigned specialist stays on the care team after a cancellation')
+    ok('Cancelling refunds the payment and the assigned specialist stays on the care team')
 
     // ── Package: paid once, then credits ───────────────────────────────────
     console.log('--- Package credits ---')

@@ -113,23 +113,3 @@ export function cancelBookingWithRefund(bookingId) {
     return true
   })()
 }
-
-/**
- * When an individual client's last live booking with a specialist is gone, the specialist
- * must stop seeing that client's clinical data. Org assignments are managed by the org.
- */
-export function endCareTeamIfNoBookings(clientId, specialistId) {
-  const client = db.prepare('SELECT organization_id FROM users WHERE id = ?').get(clientId)
-  if (client?.organization_id) return
-  const live = db
-    .prepare(
-      `SELECT 1 FROM bookings
-       WHERE client_id = ? AND specialist_id = ? AND status IN ('confirmed', 'completed', 'no_show') LIMIT 1`
-    )
-    .get(clientId, specialistId)
-  if (live) return
-  db.prepare(
-    `UPDATE care_team SET status = 'ended', ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-     WHERE client_id = ? AND specialist_id = ? AND status = 'active'`
-  ).run(clientId, specialistId)
-}

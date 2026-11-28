@@ -5,7 +5,7 @@
 // automatically, so payouts never depend on someone remembering to click.
 
 import db from '../db/connection.js'
-import { cancelBookingWithRefund, endCareTeamIfNoBookings } from './payments.js'
+import { cancelBookingWithRefund } from './payments.js'
 import { notify } from './notify.js'
 
 /**
@@ -28,7 +28,6 @@ export function cancelUpcomingForSpecialist(specialistId, why = 'is no longer av
   for (const b of upcoming) {
     if (!cancelBookingWithRefund(b.id)) continue
     cancelled++
-    endCareTeamIfNoBookings(b.client_id, specialistId)
     notify(
       b.client_id,
       'booking_cancelled',

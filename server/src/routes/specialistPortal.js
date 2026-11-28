@@ -17,7 +17,7 @@ import { validate } from '../middleware/validate.js'
 import { notify } from '../services/notify.js'
 import { cairoToday, addDays, daysBetween } from '../utils/time.js'
 import { toCamelCase } from '../utils/case.js'
-import { PLATFORM_COMMISSION, cancelBookingWithRefund, endCareTeamIfNoBookings } from '../services/payments.js'
+import { PLATFORM_COMMISSION, cancelBookingWithRefund } from '../services/payments.js'
 import { getSpecialistEarnings, listSpecialistSessions, weeklyNetSeries } from '../services/earnings.js'
 import { markEarned } from '../services/bookingLifecycle.js'
 
@@ -915,7 +915,6 @@ router.patch('/bookings/:id/cancel', (req, res) => {
 
   // The client always gets their money (or package credit) back when the specialist cancels.
   cancelBookingWithRefund(booking.id)
-  endCareTeamIfNoBookings(booking.client_id, booking.specialist_id)
 
   notify(booking.client_id, 'booking_cancelled', 'Session cancelled by your specialist', `${req.user.name} cancelled your session and it was refunded. Please pick a new time.`, '/app/bookings')
 

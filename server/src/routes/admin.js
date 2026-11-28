@@ -18,6 +18,7 @@ import { notify } from '../services/notify.js'
 import { getFinanceMetrics } from '../services/financeSummary.js'
 import { listOrgInvoices } from '../services/orgBilling.js'
 import { cancelUpcomingForSpecialist } from '../services/bookingLifecycle.js'
+import { replaceUnavailableSpecialist } from '../services/careTeam.js'
 import { generateDefaultSlotsForSpecialist } from '../services/slots.js'
 import { mapTypeToField } from './org.js'
 
@@ -251,6 +252,7 @@ router.patch('/users/:id/status', validate(updateUserStatusSchema), (req, res) =
   let cancelledSessions = 0
   if (status === 'suspended' && existing.role === 'specialist') {
     cancelledSessions = cancelUpcomingForSpecialist(userId, 'is temporarily unavailable')
+    replaceUnavailableSpecialist(userId)
   }
 
   const updated = db.prepare(`SELECT id, name, email, role, status FROM users WHERE id = ?`).get(userId)
@@ -535,6 +537,7 @@ router.patch('/specialists/:id/approval', validate(updateApprovalSchema), (req, 
   let cancelledSessions = 0
   if (status === 'rejected' && existing.approval_status === 'approved') {
     cancelledSessions = cancelUpcomingForSpecialist(specialistId, 'is no longer available on Rebound')
+    replaceUnavailableSpecialist(specialistId)
   }
 
   notify(

@@ -121,6 +121,8 @@ CREATE TABLE care_team (
   status        TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
   created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   ended_at      TEXT,
+  -- Why an assignment ended. 'complaint' keeps that specialist from ever being matched to the client again.
+  end_reason    TEXT    CHECK (end_reason IS NULL OR end_reason IN ('changed', 'complaint', 'plan_change', 'unavailable')),
   PRIMARY KEY (client_id, specialist_id)
 );
 

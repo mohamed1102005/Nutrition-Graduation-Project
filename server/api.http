@@ -340,6 +340,14 @@ Content-Type: application/json
   "method": "card"
 }
 
+### 40b. Renewal: ask for a different trainer (move), dietitian (eat) or PT (recover).
+###      Specialists are assigned by the platform; changing is only allowed at renewal.
+# POST {{baseUrl}}/api/checkout
+# Authorization: Bearer {{loginSara.response.body.data.token}}
+# Content-Type: application/json
+#
+# { "planName": "Plus", "method": "card", "changeFields": ["move"] }
+
 ### 41. GET client current active subscription
 GET {{baseUrl}}/api/checkout/current
 Authorization: Bearer {{loginSara.response.body.data.token}}

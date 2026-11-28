@@ -25,7 +25,6 @@ import {
   packageSessionPrice,
   spendPackageCredit,
   cancelBookingWithRefund,
-  endCareTeamIfNoBookings,
 } from '../services/payments.js'
 
 const router = Router()
@@ -172,23 +171,23 @@ router.post('/', requireAuth, requireRole('client'), validate(createBookingSchem
           throw err
         }
 
-        // For org members, require an existing ACTIVE care_team row before booking
-        const activeAssignment = db
-          .prepare("SELECT 1 FROM care_team WHERE client_id = ? AND specialist_id = ? AND status = 'active'")
-          .get(clientId, resolvedSpecialistId)
-        if (!activeAssignment) {
-          const err = new Error('You must have an active assignment with this specialist before booking.')
-          err.status = 403
-          err.code = 'FORBIDDEN'
-          throw err
-        }
-      } else {
-        if (specialist.organization_id !== null && specialist.organization_id !== undefined) {
-          const err = new Error('Individual members may only book platform specialists.')
-          err.status = 403
-          err.code = 'FORBIDDEN'
-          throw err
-        }
+      } else if (specialist.organization_id !== null && specialist.organization_id !== undefined) {
+        const err = new Error('Individual members may only book platform specialists.')
+        err.status = 403
+        err.code = 'FORBIDDEN'
+        throw err
+      }
+
+      // Nobody picks their own specialist: org admins assign for members, the platform assigns for
+      // individuals. Either way a client can only book someone on their active care team.
+      const activeAssignment = db
+        .prepare("SELECT 1 FROM care_team WHERE client_id = ? AND specialist_id = ? AND status = 'active'")
+        .get(clientId, resolvedSpecialistId)
+      if (!activeAssignment) {
+        const err = new Error('You can only book specialists on your care team.')
+        err.status = 403
+        err.code = 'NOT_ON_CARE_TEAM'
+        throw err
       }
 
       // 3. Compute price server-side. Organization members never pay per session:
@@ -262,43 +261,6 @@ router.post('/', requireAuth, requireRole('client'), validate(createBookingSchem
           amountEgp: priceEgp,
           method: paymentMethod,
         })
-      }
-
-      // 6. Ensure care team connection (for individual members only; org members require pre-assigned care team).
-      // One active specialist per field: booking a new trainer replaces the old trainer,
-      // unless the old one still has an upcoming session with this client.
-      if (!clientUser?.organization_id) {
-        const sameField = db
-          .prepare(
-            `SELECT ct.specialist_id, u.name
-             FROM care_team ct
-             JOIN specialists s ON s.user_id = ct.specialist_id
-             JOIN users u ON u.id = ct.specialist_id
-             WHERE ct.client_id = ? AND ct.status = 'active' AND ct.specialist_id != ?
-               AND s.type = (SELECT type FROM specialists WHERE user_id = ?)`
-          )
-          .all(clientId, resolvedSpecialistId, resolvedSpecialistId)
-        for (const old of sameField) {
-          const upcoming = db
-            .prepare(
-              `SELECT 1 FROM bookings WHERE client_id = ? AND specialist_id = ? AND status = 'confirmed' AND id != ? LIMIT 1`
-            )
-            .get(clientId, old.specialist_id, newBookingId)
-          if (upcoming) {
-            const err = new Error(`You still have an upcoming session with ${old.name}, who covers the same area. Finish or cancel it before switching.`)
-            err.status = 409
-            err.code = 'FIELD_ALREADY_ASSIGNED'
-            throw err
-          }
-          db.prepare(
-            `UPDATE care_team SET status = 'ended', ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-             WHERE client_id = ? AND specialist_id = ?`
-          ).run(clientId, old.specialist_id)
-        }
-        db.prepare(`
-          INSERT INTO care_team (client_id, specialist_id, status) VALUES (?, ?, 'active')
-          ON CONFLICT(client_id, specialist_id) DO UPDATE SET status = 'active', ended_at = NULL
-        `).run(clientId, resolvedSpecialistId)
       }
 
       return newBookingId
@@ -447,7 +409,6 @@ router.patch('/:id/cancel', requireAuth, requireRole('client'), (req, res) => {
 
   // Cancel booking, free the slot and refund the payment (or hand the package credit back).
   cancelBookingWithRefund(bookingId)
-  endCareTeamIfNoBookings(clientId, booking.specialist_id)
   notify(booking.specialist_id, 'booking_cancelled', 'Booking cancelled', `${req.user.name} cancelled their session.`, '/app/schedule')
 
   res.json({

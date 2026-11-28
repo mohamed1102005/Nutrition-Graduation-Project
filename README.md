@@ -132,7 +132,7 @@ Rebound operates a unified multi-tenant model serving both direct consumers (**B
 - **One Unified Platform:** Individual members (`organization_id = NULL`) and organization members (`organization_id = <org_id>`) share the same core user tables and experience.
 - **Sponsored Membership:** When an individual registers through an organization using an 8-character invite code (e.g., `APEX2026`), their subscription is created with `source = 'organization'` and price `0 EGP`. They skip payment inputs during booking checkout.
 - **The Assignment Link (`care_team`):** Both B2C and B2B utilize the `care_team` table (`status = 'active' | 'ended'`) to establish active care relationships between members and specialists:
-  - **B2C:** Individuals browse the public specialist directory and choose platform specialists (`organization_id IS NULL`).
+  - **B2C:** Individuals do not browse or choose. When they subscribe, the platform matches platform specialists (`organization_id IS NULL`) to their plan (Starter: 1, Plus: trainer + dietitian, Full Team: all three). They can change a specialist when they renew, or when support upholds a complaint about that specialist.
   - **B2B:** Organization admins assign internal organization specialists to their members across the three pillars: **Move**, **Eat**, and **Recover**.
   - **Field Rule:** A member can have at most one active specialist per discipline/field.
 

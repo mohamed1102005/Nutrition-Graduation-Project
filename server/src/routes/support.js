@@ -7,7 +7,7 @@
 // - POST  /api/support/tickets/:id/messages  (Reporter or Admin) -> Post reply message to thread
 // - GET   /api/admin/support/tickets         (Admin only)        -> Overview, metrics, and filterable ticket queue
 // - PATCH /api/admin/support/tickets/:id     (Admin only)        -> Update ticket status, priority, resolution
-// - POST  /api/admin/support/tickets/:id/action (Admin only)     -> Quick moderation actions (suspend user, refund, cancel)
+// - POST  /api/support/admin/tickets/:id/action (Admin only)     -> Quick moderation actions (suspend user, refund, cancel, reassign specialist)
 
 import { Router } from 'express'
 import { z } from 'zod'
@@ -17,6 +17,8 @@ import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
 import { toCamelCase } from '../utils/case.js'
 import { cancelBookingWithRefund, refundBooking } from '../services/payments.js'
+import { replaceSpecialist } from '../services/careTeam.js'
+import { notify } from '../services/notify.js'
 
 const router = Router()
 
@@ -51,7 +53,7 @@ const updateTicketSchema = z.object({
 })
 
 const ticketActionSchema = z.object({
-  action: z.enum(['suspend_user', 'cancel_booking', 'flag_refund']),
+  action: z.enum(['suspend_user', 'cancel_booking', 'flag_refund', 'reassign_specialist']),
   reason: z.string().trim().optional(),
 })
 
@@ -468,6 +470,68 @@ router.post('/admin/tickets/:id/action', requireAuth, requireRole('admin'), vali
       })
     }
     actionMessage = `Admin cancelled disputed booking (ID #${ticket.booking_id}), released the slot and refunded the client.`
+  } else if (action === 'reassign_specialist') {
+    // The complaint was upheld: the client gets a different specialist in the same field and
+    // never sees the one they complained about again. Individual clients only: an organization
+    // member's team is managed by their organization.
+    if (!ticket.target_user_id) {
+      return res.status(400).json({ error: { code: 'NO_TARGET_USER', message: 'Ticket does not reference a specialist.' } })
+    }
+    const reporter = db.prepare('SELECT id, role, name FROM users WHERE id = ?').get(ticket.reporter_id)
+    if (reporter?.role !== 'client') {
+      return res.status(400).json({ error: { code: 'NOT_A_CLIENT', message: 'Only a client complaint can reassign a specialist.' } })
+    }
+    const specialist = db.prepare('SELECT name FROM users WHERE id = ?').get(ticket.target_user_id)
+
+    const outcome = db.transaction(() => {
+      const swap = replaceSpecialist(reporter.id, ticket.target_user_id, 'complaint')
+      if (!swap.ok) return { swap, cancelled: 0 }
+      // Sessions already booked with the old specialist are cancelled and refunded in full.
+      const upcoming = db
+        .prepare("SELECT id FROM bookings WHERE client_id = ? AND specialist_id = ? AND status = 'confirmed'")
+        .all(reporter.id, ticket.target_user_id)
+      let cancelled = 0
+      for (const b of upcoming) if (cancelBookingWithRefund(b.id)) cancelled++
+      return { swap, cancelled }
+    })()
+
+    if (!outcome.swap.ok) {
+      const reasons = {
+        ORG_MEMBER: [409, "This client's care team is managed by their organization. Ask the organization admin to reassign."],
+        NOT_ON_TEAM: [409, 'This specialist is not on the client\'s active care team.'],
+        NO_REPLACEMENT: [409, 'No other approved specialist is available in this field right now. Nothing was changed.'],
+      }
+      const [status, message] = reasons[outcome.swap.code] ?? [409, 'The specialist could not be reassigned.']
+      return res.status(status).json({ error: { code: outcome.swap.code, message } })
+    }
+
+    const { replacement, field } = outcome.swap
+    actionMessage =
+      `Admin upheld the complaint and reassigned the client's ${field} specialist from ${specialist?.name ?? `#${ticket.target_user_id}`} ` +
+      `to ${replacement.name}. ${outcome.cancelled} upcoming session(s) with the previous specialist were cancelled and refunded. ` +
+      `Reason: ${reason || 'Complaint upheld'}.`
+
+    // The client sees the outcome in the ticket thread and as a notification.
+    db.prepare(
+      `INSERT INTO ticket_messages (ticket_id, sender_id, message, is_internal, created_at) VALUES (?, ?, ?, 0, ?)`
+    ).run(
+      ticketId,
+      adminId,
+      `We reviewed your complaint and changed your ${field} specialist. ${replacement.name} is now on your care team.` +
+        (outcome.cancelled ? ` ${outcome.cancelled} upcoming session(s) with your previous specialist were cancelled and refunded, so please book a new time.` : ''),
+      now
+    )
+    db.prepare(
+      `UPDATE support_tickets SET status = 'resolved', resolved_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
+         resolution_note = ?, updated_at = ? WHERE id = ?`
+    ).run(`Specialist reassigned to ${replacement.name}.`, now, ticketId)
+    notify(
+      reporter.id,
+      'care_team_changed',
+      'Your care team changed',
+      `We upheld your complaint. ${replacement.name} is your new ${field} specialist.`,
+      '/app/my-specialists'
+    )
   } else if (action === 'flag_refund') {
     if (!ticket.booking_id) {
       // No session attached (for example a membership problem): nothing to reverse automatically,
@@ -499,8 +563,10 @@ router.post('/admin/tickets/:id/action', requireAuth, requireRole('admin'), vali
      VALUES (?, ?, ?, 1, ?)`
   ).run(ticketId, adminId, actionMessage, now)
 
-  // Update ticket status
-  db.prepare("UPDATE support_tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(now, ticketId)
+  // Update ticket status (an upheld complaint is already resolved above)
+  if (action !== 'reassign_specialist') {
+    db.prepare("UPDATE support_tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(now, ticketId)
+  }
 
   res.json({
     data: {

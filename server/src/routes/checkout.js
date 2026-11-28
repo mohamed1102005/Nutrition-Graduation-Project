@@ -12,6 +12,7 @@ import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
 import { getActiveSubscription, membershipExpiry } from '../services/subscriptions.js'
+import { assignCareTeam } from '../services/careTeam.js'
 
 const router = Router()
 
@@ -29,15 +30,18 @@ const checkoutSchema = z.object({
   method: z.enum(['card', 'fawry', 'vodafone_cash', 'instapay'], {
     errorMap: () => ({ message: "method must be 'card', 'fawry', 'vodafone_cash', or 'instapay'" }),
   }),
+  // Renewal only: fields (move, eat, recover) where the client wants a different specialist.
+  changeFields: z.array(z.enum(['move', 'eat', 'recover'])).max(3).optional().default([]),
 })
 
 /**
  * POST /api/checkout
- * Records a mock subscription for the authenticated client.
+ * Records a mock subscription for the authenticated client, then matches their care team
+ * to the plan. Clients never pick specialists: they can only ask for a change here, at renewal.
  */
 router.post('/', requireAuth, requireRole('client'), validate(checkoutSchema), (req, res) => {
   const clientId = req.user.id
-  const { planName, method } = req.body
+  const { planName, method, changeFields } = req.body
 
   // Check if member is part of an organization
   const user = db.prepare('SELECT organization_id FROM users WHERE id = ?').get(clientId)
@@ -66,19 +70,29 @@ router.post('/', requireAuth, requireRole('client'), validate(checkoutSchema), (
   const randomChars = Math.random().toString(36).substring(2, 8).toUpperCase()
   const reference = `DEMO-${randomChars}`
 
-  const info = db
-    .prepare(
-      `INSERT INTO subscriptions (client_id, plan_name, price_egp, method, status, source, reference, expires_at)
-       VALUES (?, ?, ?, ?, 'active', 'self', ?, ?)`
-    )
-    .run(clientId, planName, priceEgp, method, reference, membershipExpiry())
-
-  const subscription = db
-    .prepare(`SELECT * FROM subscriptions WHERE id = ?`)
-    .get(info.lastInsertRowid)
+  // Subscription and care team are saved together: a change that cannot be made
+  // (upcoming session, nobody else available) cancels the whole purchase.
+  let subscription
+  let careTeam
+  try {
+    db.transaction(() => {
+      const info = db
+        .prepare(
+          `INSERT INTO subscriptions (client_id, plan_name, price_egp, method, status, source, reference, expires_at)
+           VALUES (?, ?, ?, ?, 'active', 'self', ?, ?)`
+        )
+        .run(clientId, planName, priceEgp, method, reference, membershipExpiry())
+      subscription = db.prepare(`SELECT * FROM subscriptions WHERE id = ?`).get(info.lastInsertRowid)
+      careTeam = assignCareTeam(clientId, { planName, changeFields })
+    })()
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: { code: err.code, message: err.message } })
+    throw err
+  }
 
   res.status(201).json({
     data: {
+      careTeam: { specialists: careTeam.team, unfilled: careTeam.unfilled },
       subscription: {
         id: subscription.id,
         clientId: subscription.client_id,
