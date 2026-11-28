@@ -13,6 +13,15 @@ export function backfillFinancials(db) {
   const today = new Date().toISOString().slice(0, 10)
   const inThirtyDays = new Date(Date.now() + 30 * 86400000).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
+  // 0. "Last active" for seeded clients who have check-ins, so activity stats are not all zero.
+  db.prepare(
+    `UPDATE users SET last_active_at = (
+       SELECT MAX(date) || 'T12:00:00Z' FROM item_completions c WHERE c.client_id = users.id
+     )
+     WHERE role = 'client' AND last_active_at IS NULL
+       AND EXISTS (SELECT 1 FROM item_completions c WHERE c.client_id = users.id)`
+  ).run()
+
   // 1. Paid memberships that are still active last 30 days from now (so the demo stays usable).
   db.prepare(
     `UPDATE subscriptions SET expires_at = ?
@@ -58,16 +67,17 @@ export function backfillFinancials(db) {
   const insertInvoice = db.prepare(
     `INSERT INTO org_invoices
        (organization_id, period_start, period_end, seats_billed, seat_price_egp, amount_egp, status, reference, issued_at, paid_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
   const lastMonth = previousMonthPeriod(today)
   const monthBefore = previousMonthPeriod(lastMonth.start)
   for (const org of orgs) {
-    for (const period of [monthBefore, lastMonth]) {
+    // The older invoice is paid. Last month's is still open for every second organization,
+    // so the demo shows both a paid and an unpaid state.
+    for (const [period, paid] of [[monthBefore, true], [lastMonth, org.id % 2 === 0]]) {
       if (hasInvoice.get(org.id, period.start)) continue
       const seats = seatsAt.get(org.id, period.end).c
       if (seats === 0) continue
-      const issuedAt = `${addDays(period.end, 1)}T08:00:00Z`
       insertInvoice.run(
         org.id,
         period.start,
@@ -75,9 +85,10 @@ export function backfillFinancials(db) {
         seats,
         org.seat_price_egp,
         seats * org.seat_price_egp,
+        paid ? 'paid' : 'issued',
         `INV-${org.id}-${period.start.slice(0, 7).replace('-', '')}`,
-        issuedAt,
-        `${addDays(period.end, 3)}T09:00:00Z`
+        `${addDays(period.end, 1)}T08:00:00Z`,
+        paid ? `${addDays(period.end, 3)}T09:00:00Z` : null
       )
     }
   }

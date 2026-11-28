@@ -180,6 +180,7 @@ router.get('/specialists', (req, res) => {
       s.user_id AS specialistId,
       u.name,
       u.email,
+      u.status,
       s.type,
       s.bio,
       s.credentials
@@ -206,6 +207,7 @@ router.get('/specialists', (req, res) => {
       field: mapTypeToField(s.type),
       bio: s.bio || null,
       credentials: s.credentials || null,
+      active: s.status === 'active',
       activeClientCount: countRow?.count ?? 0,
     }
   })
@@ -304,7 +306,7 @@ router.post('/assignments', validate(createAssignmentSchema), (req, res) => {
   // 2. Verify specialist belongs to req.orgId
   const specialist = db
     .prepare(`
-      SELECT s.user_id, s.organization_id, s.type, u.name
+      SELECT s.user_id, s.organization_id, s.type, u.name, u.status
       FROM specialists s
       JOIN users u ON u.id = s.user_id
       WHERE s.user_id = ?
@@ -314,6 +316,12 @@ router.post('/assignments', validate(createAssignmentSchema), (req, res) => {
   if (!specialist || specialist.organization_id !== req.orgId) {
     return res.status(404).json({
       error: { code: 'SPECIALIST_NOT_FOUND', message: 'Specialist not found in your organization.' },
+    })
+  }
+
+  if (specialist.status !== 'active') {
+    return res.status(409).json({
+      error: { code: 'SPECIALIST_INACTIVE', message: 'This specialist is deactivated. Reactivate them before assigning members.' },
     })
   }
 
