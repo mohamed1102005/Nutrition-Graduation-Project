@@ -16,6 +16,7 @@ import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
 import { toCamelCase } from '../utils/case.js'
+import { cancelBookingWithRefund, refundBooking } from '../services/payments.js'
 
 const router = Router()
 
@@ -458,14 +459,38 @@ router.post('/admin/tickets/:id/action', requireAuth, requireRole('admin'), vali
     if (!ticket.booking_id) {
       return res.status(400).json({ error: { code: 'NO_BOOKING', message: 'Ticket does not reference a booking.' } })
     }
-    db.prepare("UPDATE bookings SET status = 'cancelled', cancelled_at = ? WHERE id = ?").run(now, ticket.booking_id)
-    const booking = db.prepare('SELECT slot_id FROM bookings WHERE id = ?').get(ticket.booking_id)
-    if (booking?.slot_id) {
-      db.prepare('UPDATE availability_slots SET is_booked = 0 WHERE id = ?').run(booking.slot_id)
+    // A confirmed session is cancelled and refunded in one step; a session that already
+    // happened is handled by the refund action below.
+    const cancelled = cancelBookingWithRefund(ticket.booking_id)
+    if (!cancelled) {
+      return res.status(409).json({
+        error: { code: 'NOT_CANCELLABLE', message: 'Only a confirmed (upcoming) booking can be cancelled. Use the refund action for a finished session.' },
+      })
     }
-    actionMessage = `Admin cancelled disputed booking (ID #${ticket.booking_id}) and released slot.`
+    actionMessage = `Admin cancelled disputed booking (ID #${ticket.booking_id}), released the slot and refunded the client.`
   } else if (action === 'flag_refund') {
-    actionMessage = `Admin approved refund flag for finance disbursement review. Note: ${reason || 'Disputed session refund'}.`
+    if (!ticket.booking_id) {
+      // No session attached (for example a membership problem): nothing to reverse automatically,
+      // so this only flags the ticket for finance to handle by hand.
+      actionMessage = `Admin flagged this ticket for a manual refund by finance. No session is attached, so no money was moved automatically. Note: ${reason || 'Refund requested'}.`
+    } else {
+      const refund = db.transaction(() => {
+        const result = refundBooking(ticket.booking_id)
+        // A refunded session is no longer earned: the specialist must not be paid for it.
+        db.prepare(
+          "UPDATE bookings SET status = 'cancelled', cancelled_at = ? WHERE id = ? AND status IN ('completed', 'no_show')"
+        ).run(now, ticket.booking_id)
+        return result
+      })()
+      if (!refund.refunded) {
+        return res.status(409).json({
+          error: { code: 'NOTHING_TO_REFUND', message: 'This booking has no paid session to refund (already refunded, or covered by an organization).' },
+        })
+      }
+      actionMessage = refund.creditReturned
+        ? `Admin refunded the disputed session (ID #${ticket.booking_id}) by returning the package credit. Note: ${reason || 'Disputed session refund'}.`
+        : `Admin refunded ${refund.amountEgp} EGP for disputed session (ID #${ticket.booking_id}). Note: ${reason || 'Disputed session refund'}.`
+    }
   }
 
   // Record action as an internal note

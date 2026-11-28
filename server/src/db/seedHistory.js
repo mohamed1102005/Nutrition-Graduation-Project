@@ -7,6 +7,7 @@ import bcrypt from 'bcryptjs'
 import { fileURLToPath } from 'node:url'
 import { join, dirname } from 'node:path'
 import { CAIRO_OFFSET_HOURS } from '../analytics/range.js'
+import { backfillFinancials } from './backfillFinancials.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const defaultDbPath = join(__dirname, '../../data/rebound.db')
@@ -807,6 +808,9 @@ export function seedHistory(customDb = null) {
         relativeIso(randomInt(5, 70), 14, 0)
       )
     }
+
+    // Give the backdated bookings, memberships and organizations their payment / invoice records.
+    backfillFinancials(targetDb)
 
     console.log('History seeding transaction successfully committed!')
   })

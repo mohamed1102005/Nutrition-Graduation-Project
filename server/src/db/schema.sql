@@ -18,6 +18,8 @@ CREATE TABLE organizations (
   logo_url    TEXT,
   invite_code TEXT    NOT NULL UNIQUE,
   seat_limit  INTEGER NOT NULL CHECK (seat_limit >= 1),
+  seat_price_egp INTEGER NOT NULL DEFAULT 250 CHECK (seat_price_egp >= 0),  -- monthly platform fee per used seat
+  status      TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
   created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
@@ -132,9 +134,15 @@ CREATE TABLE bookings (
   package_id    INTEGER REFERENCES specialist_packages(id),
   session_type  TEXT NOT NULL CHECK (session_type IN ('video', 'chat')),
   status        TEXT NOT NULL DEFAULT 'confirmed'
-                CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled')),
+                CHECK (status IN ('pending', 'confirmed', 'completed', 'cancelled', 'no_show')),
   price_egp     INTEGER NOT NULL CHECK (price_egp >= 0),
+  -- Money split snapshotted when the booking is made, so a later commission change
+  -- never rewrites history. NULL (old/seeded rows) falls back to the default commission.
+  platform_fee_egp   INTEGER CHECK (platform_fee_egp IS NULL OR platform_fee_egp >= 0),
+  specialist_net_egp INTEGER CHECK (specialist_net_egp IS NULL OR specialist_net_egp >= 0),
+  package_purchase_id INTEGER REFERENCES package_purchases(id),  -- set when a package credit paid for this session
   notes         TEXT,                        -- short topic/description visible to client and specialist
+  completed_at  TEXT,
   cancelled_at  TEXT,
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
@@ -246,7 +254,53 @@ CREATE TABLE subscriptions (
   status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')),
   source     TEXT NOT NULL DEFAULT 'self' CHECK (source IN ('self', 'organization')),
   reference  TEXT NOT NULL,                  -- fake reference like 'DEMO-8F2K41' or 'ORG-APEX2026-...'
+  expires_at TEXT,                           -- paid memberships last 30 days; NULL = no expiry (sponsored)
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+-- Session payments. One row per paid session or per bought package (mock checkout:
+-- nothing is really charged, but every EGP the platform says it collected is recorded here).
+CREATE TABLE payments (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  specialist_id INTEGER REFERENCES specialists(user_id),
+  kind        TEXT NOT NULL CHECK (kind IN ('session', 'package')),
+  booking_id  INTEGER REFERENCES bookings(id),          -- set for single sessions
+  package_purchase_id INTEGER REFERENCES package_purchases(id),  -- set for packages
+  amount_egp  INTEGER NOT NULL CHECK (amount_egp >= 0),
+  method      TEXT NOT NULL CHECK (method IN ('card', 'fawry', 'vodafone_cash', 'instapay')),
+  status      TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('paid', 'refunded')),
+  reference   TEXT NOT NULL,
+  refunded_at TEXT,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+-- A bought package: N prepaid sessions with one specialist.
+CREATE TABLE package_purchases (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  specialist_id  INTEGER NOT NULL REFERENCES specialists(user_id),
+  package_id     INTEGER NOT NULL REFERENCES specialist_packages(id),
+  sessions_total INTEGER NOT NULL CHECK (sessions_total >= 1),
+  sessions_used  INTEGER NOT NULL DEFAULT 0 CHECK (sessions_used >= 0),
+  price_egp      INTEGER NOT NULL CHECK (price_egp >= 0),
+  created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+-- Monthly invoices the platform issues to organizations (seats used x seat price).
+CREATE TABLE org_invoices (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  period_start  TEXT NOT NULL,               -- 'YYYY-MM-DD'
+  period_end    TEXT NOT NULL,
+  seats_billed  INTEGER NOT NULL CHECK (seats_billed >= 0),
+  seat_price_egp INTEGER NOT NULL CHECK (seat_price_egp >= 0),
+  amount_egp    INTEGER NOT NULL CHECK (amount_egp >= 0),
+  status        TEXT NOT NULL DEFAULT 'issued' CHECK (status IN ('issued', 'paid')),
+  reference     TEXT NOT NULL,
+  issued_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  paid_at       TEXT,
+  UNIQUE (organization_id, period_start)
 );
 
 -- Specialist Payouts (disbursements for completed sessions and commissions)
@@ -360,4 +414,9 @@ CREATE INDEX idx_plans_updated_at         ON plans (updated_at, status);
 CREATE INDEX idx_care_team_created_at     ON care_team (created_at, status);
 CREATE INDEX idx_subscriptions_created_at ON subscriptions (created_at, source, status);
 CREATE INDEX idx_tickets_resolved_at      ON support_tickets (resolved_at, created_at);
+CREATE INDEX idx_payments_client          ON payments (client_id, status);
+CREATE INDEX idx_payments_booking         ON payments (booking_id);
+CREATE INDEX idx_payments_created_at      ON payments (created_at, status);
+CREATE INDEX idx_package_purchases_client ON package_purchases (client_id, specialist_id, package_id);
+CREATE INDEX idx_org_invoices_org         ON org_invoices (organization_id, period_start);
 

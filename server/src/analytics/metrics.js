@@ -566,8 +566,9 @@ export function computeCohortFunnel(db, memberIds, from, to) {
 }
 
 /**
- * Computes platform-wide revenue mirroring server/src/routes/finance.js.
- * Excludes sponsored subscriptions (source = 'organization') and org bookings.
+ * Computes platform-wide cash-in (memberships + session/package payments + org invoices),
+ * the same definition as server/src/routes/finance.js `grossRevenue`.
+ * Excludes sponsored subscriptions (source = 'organization'): orgs pay through invoices.
  */
 export function computeRevenue(db, from, to) {
   // Subscriptions revenue in range
@@ -581,21 +582,29 @@ export function computeRevenue(db, from, to) {
       )
       .get(from, to)?.total ?? 0
 
-  // Completed sessions revenue in range (self-paid only)
+  // Session and package cash collected in range (refunds excluded). Same source as
+  // finance.js, so the two screens agree.
   const sessionRevenue =
     db
       .prepare(
-        `SELECT COALESCE(SUM(b.price_egp), 0) AS total
-         FROM bookings b
-         JOIN availability_slots s ON s.id = b.slot_id
-         JOIN users u ON u.id = b.client_id
-         WHERE b.status = 'completed'
-           AND (u.organization_id IS NULL)
-           AND DATE(datetime(s.starts_at, '+${CAIRO_OFFSET_HOURS} hours')) BETWEEN ? AND ?`
+        `SELECT COALESCE(SUM(amount_egp), 0) AS total
+         FROM payments
+         WHERE status = 'paid'
+           AND DATE(datetime(created_at, '+${CAIRO_OFFSET_HOURS} hours')) BETWEEN ? AND ?`
       )
       .get(from, to)?.total ?? 0
 
-  const grossRevenue = subRevenue + sessionRevenue
+  // Seat invoices issued to organizations in range
+  const orgRevenue =
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_egp), 0) AS total
+         FROM org_invoices
+         WHERE DATE(datetime(issued_at, '+${CAIRO_OFFSET_HOURS} hours')) BETWEEN ? AND ?`
+      )
+      .get(from, to)?.total ?? 0
+
+  const grossRevenue = subRevenue + sessionRevenue + orgRevenue
 
   // All-time platform gross revenue check (for finance overview alignment)
   const allTimeSubRevenue =
@@ -608,20 +617,18 @@ export function computeRevenue(db, from, to) {
       .get()?.total ?? 0
 
   const allTimeSessionRevenue =
-    db
-      .prepare(
-        `SELECT COALESCE(SUM(price_egp), 0) AS total
-         FROM bookings
-         WHERE status = 'completed'`
-      )
-      .get()?.total ?? 0
+    db.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM payments WHERE status = 'paid'`).get()?.total ?? 0
 
-  const allTimeGrossRevenue = allTimeSubRevenue + allTimeSessionRevenue
+  const allTimeOrgRevenue =
+    db.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM org_invoices`).get()?.total ?? 0
+
+  const allTimeGrossRevenue = allTimeSubRevenue + allTimeSessionRevenue + allTimeOrgRevenue
 
   return {
     grossRevenue,
     subRevenue,
     sessionRevenue,
+    orgRevenue,
     allTimeGrossRevenue,
   }
 }

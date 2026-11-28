@@ -41,6 +41,19 @@ export function mondayOf(dateStr) {
   return addDays(dateStr, 1 - isoWeekday(dateStr))
 }
 
+/** First and last day ('YYYY-MM-DD') of the calendar month containing `dateStr`. */
+export function monthPeriod(dateStr) {
+  const [y, m] = dateStr.split('-').map(Number)
+  const start = `${y}-${String(m).padStart(2, '0')}-01`
+  const nextMonth = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, '0')}-01`
+  return { start, end: addDays(nextMonth, -1) }
+}
+
+/** The calendar month before the one containing `dateStr`. */
+export function previousMonthPeriod(dateStr) {
+  return monthPeriod(addDays(monthPeriod(dateStr).start, -1))
+}
+
 // Client-sent dates may not be in the future, and may not be absurdly old.
 export const MAX_BACKDATE_DAYS = 30
 

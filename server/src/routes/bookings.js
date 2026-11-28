@@ -16,6 +16,17 @@ import { validate } from '../middleware/validate.js'
 import { toCamelCase } from '../utils/case.js'
 import { notify } from '../services/notify.js'
 import { hasActiveSubscription } from '../services/subscriptions.js'
+import {
+  PAYMENT_METHODS,
+  splitSession,
+  chargeSession,
+  findOpenPackagePurchase,
+  buyPackage,
+  packageSessionPrice,
+  spendPackageCredit,
+  cancelBookingWithRefund,
+  endCareTeamIfNoBookings,
+} from '../services/payments.js'
 
 const router = Router()
 
@@ -29,6 +40,9 @@ const createBookingSchema = z.object({
     return s.includes('chat') ? 'chat' : 'video'
   }),
   packageId: z.coerce.number().int().positive().optional(),
+  // How the client pays for this session (or the package it starts). Mock checkout:
+  // the method is recorded, nothing is really charged. Defaults to card.
+  paymentMethod: z.enum(PAYMENT_METHODS).optional().default('card'),
   notes: z.string().optional(),
 })
 
@@ -44,6 +58,7 @@ function formatBooking(row) {
     sessionType: row.session_type,
     status: row.status,
     priceEgp: row.price_egp,
+    paidWithPackageCredit: Boolean(row.package_purchase_id),
     notes: row.notes || '',
     cancelledAt: row.cancelled_at,
     createdAt: row.created_at,
@@ -84,7 +99,7 @@ function formatBooking(row) {
  */
 router.post('/', requireAuth, requireRole('client'), validate(createBookingSchema), (req, res) => {
   const clientId = req.user.id
-  const { specialistId, slotId, sessionType, packageId, notes } = req.body
+  const { specialistId, slotId, sessionType, packageId, notes, paymentMethod } = req.body
 
   const resolvedSpecialistId = specialistId
 
@@ -172,22 +187,34 @@ router.post('/', requireAuth, requireRole('client'), validate(createBookingSchem
         }
       }
 
-      // 3. Compute price server-side
-      let priceEgp = specialist.rate_egp
-      if (packageId) {
-        const pkg = db
-          .prepare('SELECT id, price_egp FROM specialist_packages WHERE id = ? AND specialist_id = ?')
-          .get(packageId, resolvedSpecialistId)
-        if (!pkg) {
-          const err = new Error('Selected package does not belong to this specialist.')
-          err.status = 400
-          err.code = 'INVALID_PACKAGE'
-          throw err
+      // 3. Compute price server-side. Organization members never pay per session:
+      // their organization covers them, and org specialists are not paid by the platform.
+      const isOrgBooking = Boolean(specialist.organization_id)
+      let priceEgp = 0
+      let packagePurchase = null
+
+      if (!isOrgBooking) {
+        if (packageId) {
+          const pkg = db
+            .prepare('SELECT id, sessions_count, price_egp FROM specialist_packages WHERE id = ? AND specialist_id = ?')
+            .get(packageId, resolvedSpecialistId)
+          if (!pkg) {
+            const err = new Error('Selected package does not belong to this specialist.')
+            err.status = 400
+            err.code = 'INVALID_PACKAGE'
+            throw err
+          }
+          // Spend a credit from a package the client already paid for, or buy the package now.
+          packagePurchase = findOpenPackagePurchase(clientId, resolvedSpecialistId, packageId)
+          if (!packagePurchase) {
+            packagePurchase = buyPackage({ clientId, specialistId: resolvedSpecialistId, pkg, method: paymentMethod })
+          }
+          priceEgp = packageSessionPrice(pkg)
+        } else {
+          priceEgp = specialist.rate_egp
+          // Chat sessions are 40% cheaper
+          if (sessionType === 'chat') priceEgp = Math.round(specialist.rate_egp * 0.6)
         }
-        priceEgp = pkg.price_egp
-      } else if (sessionType === 'chat') {
-        // Chat sessions are 40% cheaper
-        priceEgp = Math.round(specialist.rate_egp * 0.6)
       }
 
       // 4. Atomic slot lock
@@ -199,16 +226,71 @@ router.post('/', requireAuth, requireRole('client'), validate(createBookingSchem
         throw err
       }
 
-      // 5. Insert booking
+      // 5. Insert booking with the money split snapshotted, then record the payment.
+      const { fee, net } = splitSession(priceEgp)
       const insertBooking = db.prepare(
-        `INSERT INTO bookings (client_id, specialist_id, slot_id, package_id, session_type, price_egp, status, notes)
-         VALUES (?, ?, ?, ?, ?, ?, 'confirmed', ?)`
-      ).run(clientId, resolvedSpecialistId, slotId, packageId || null, sessionType, priceEgp, notes || null)
+        `INSERT INTO bookings
+           (client_id, specialist_id, slot_id, package_id, package_purchase_id, session_type,
+            price_egp, platform_fee_egp, specialist_net_egp, status, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+      ).run(
+        clientId,
+        resolvedSpecialistId,
+        slotId,
+        packageId || null,
+        packagePurchase?.id ?? null,
+        sessionType,
+        priceEgp,
+        isOrgBooking ? 0 : fee,
+        isOrgBooking ? 0 : net,
+        notes || null
+      )
 
       const newBookingId = Number(insertBooking.lastInsertRowid)
 
-      // 6. Ensure care team connection (for individual members only; org members require pre-assigned care team)
+      if (packagePurchase) {
+        spendPackageCredit(packagePurchase.id)
+      } else if (priceEgp > 0) {
+        chargeSession({
+          clientId,
+          specialistId: resolvedSpecialistId,
+          bookingId: newBookingId,
+          amountEgp: priceEgp,
+          method: paymentMethod,
+        })
+      }
+
+      // 6. Ensure care team connection (for individual members only; org members require pre-assigned care team).
+      // One active specialist per field: booking a new trainer replaces the old trainer,
+      // unless the old one still has an upcoming session with this client.
       if (!clientUser?.organization_id) {
+        const sameField = db
+          .prepare(
+            `SELECT ct.specialist_id, u.name
+             FROM care_team ct
+             JOIN specialists s ON s.user_id = ct.specialist_id
+             JOIN users u ON u.id = ct.specialist_id
+             WHERE ct.client_id = ? AND ct.status = 'active' AND ct.specialist_id != ?
+               AND s.type = (SELECT type FROM specialists WHERE user_id = ?)`
+          )
+          .all(clientId, resolvedSpecialistId, resolvedSpecialistId)
+        for (const old of sameField) {
+          const upcoming = db
+            .prepare(
+              `SELECT 1 FROM bookings WHERE client_id = ? AND specialist_id = ? AND status = 'confirmed' AND id != ? LIMIT 1`
+            )
+            .get(clientId, old.specialist_id, newBookingId)
+          if (upcoming) {
+            const err = new Error(`You still have an upcoming session with ${old.name}, who covers the same area. Finish or cancel it before switching.`)
+            err.status = 409
+            err.code = 'FIELD_ALREADY_ASSIGNED'
+            throw err
+          }
+          db.prepare(
+            `UPDATE care_team SET status = 'ended', ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE client_id = ? AND specialist_id = ?`
+          ).run(clientId, old.specialist_id)
+        }
         db.prepare(`
           INSERT INTO care_team (client_id, specialist_id, status) VALUES (?, ?, 'active')
           ON CONFLICT(client_id, specialist_id) DO UPDATE SET status = 'active', ended_at = NULL
@@ -359,13 +441,9 @@ router.patch('/:id/cancel', requireAuth, requireRole('client'), (req, res) => {
     })
   }
 
-  // Cancel booking and free the slot in a single transaction
-  const cancelTransaction = db.transaction(() => {
-    db.prepare("UPDATE bookings SET status = 'cancelled', cancelled_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?").run(bookingId)
-    db.prepare('UPDATE availability_slots SET is_booked = 0 WHERE id = ?').run(booking.slot_id)
-  })
-
-  cancelTransaction()
+  // Cancel booking, free the slot and refund the payment (or hand the package credit back).
+  cancelBookingWithRefund(bookingId)
+  endCareTeamIfNoBookings(clientId, booking.specialist_id)
   notify(booking.specialist_id, 'booking_cancelled', 'Booking cancelled', `${req.user.name} cancelled their session.`, '/app/schedule')
 
   res.json({
@@ -376,6 +454,37 @@ router.patch('/:id/cancel', requireAuth, requireRole('client'), (req, res) => {
         status: 'cancelled',
         slotId: booking.slot_id,
       },
+    },
+  })
+})
+
+/**
+ * GET /api/bookings/package-credits?specialistId=
+ * Prepaid package sessions the client can still spend. Lets the booking screen
+ * show "2 sessions left, nothing to pay" instead of charging the package again.
+ */
+router.get('/package-credits', requireAuth, requireRole('client'), (req, res) => {
+  const specialistId = Number(req.query.specialistId)
+  const rows = db
+    .prepare(
+      `SELECT pp.id, pp.package_id, pp.sessions_total, pp.sessions_used, sp.name
+       FROM package_purchases pp
+       JOIN specialist_packages sp ON sp.id = pp.package_id
+       WHERE pp.client_id = ? AND pp.sessions_used < pp.sessions_total
+         ${specialistId ? 'AND pp.specialist_id = ?' : ''}
+       ORDER BY pp.id ASC`
+    )
+    .all(...(specialistId ? [req.user.id, specialistId] : [req.user.id]))
+
+  res.json({
+    data: {
+      credits: rows.map((r) => ({
+        purchaseId: r.id,
+        packageId: r.package_id,
+        packageName: r.name,
+        sessionsLeft: r.sessions_total - r.sessions_used,
+        sessionsTotal: r.sessions_total,
+      })),
     },
   })
 })

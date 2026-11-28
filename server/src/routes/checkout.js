@@ -11,7 +11,7 @@ import db from '../db/connection.js'
 import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
-import { getActiveSubscription } from '../services/subscriptions.js'
+import { getActiveSubscription, membershipExpiry } from '../services/subscriptions.js'
 
 const router = Router()
 
@@ -68,10 +68,10 @@ router.post('/', requireAuth, requireRole('client'), validate(checkoutSchema), (
 
   const info = db
     .prepare(
-      `INSERT INTO subscriptions (client_id, plan_name, price_egp, method, status, source, reference)
-       VALUES (?, ?, ?, ?, 'active', 'self', ?)`
+      `INSERT INTO subscriptions (client_id, plan_name, price_egp, method, status, source, reference, expires_at)
+       VALUES (?, ?, ?, ?, 'active', 'self', ?, ?)`
     )
-    .run(clientId, planName, priceEgp, method, reference)
+    .run(clientId, planName, priceEgp, method, reference, membershipExpiry())
 
   const subscription = db
     .prepare(`SELECT * FROM subscriptions WHERE id = ?`)
@@ -89,6 +89,7 @@ router.post('/', requireAuth, requireRole('client'), validate(checkoutSchema), (
         source: subscription.source || 'self',
         organizationName: null,
         reference: subscription.reference,
+        expiresAt: subscription.expires_at,
         createdAt: subscription.created_at,
       },
     },
@@ -102,14 +103,7 @@ router.post('/', requireAuth, requireRole('client'), validate(checkoutSchema), (
 router.get('/current', requireAuth, requireRole('client'), (req, res) => {
   const clientId = req.user.id
 
-  const subscription = db
-    .prepare(
-      `SELECT * FROM subscriptions
-       WHERE client_id = ? AND status = 'active'
-       ORDER BY created_at DESC
-       LIMIT 1`
-    )
-    .get(clientId)
+  const subscription = getActiveSubscription(clientId)
 
   if (!subscription) {
     return res.json({ data: { subscription: null } })
@@ -134,6 +128,7 @@ router.get('/current', requireAuth, requireRole('client'), (req, res) => {
         source: subscription.source || 'self',
         organizationName: subscription.source === 'organization' ? orgName : null,
         reference: subscription.reference,
+        expiresAt: subscription.expires_at,
         createdAt: subscription.created_at,
       },
     },

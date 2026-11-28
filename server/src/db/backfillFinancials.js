@@ -1,0 +1,84 @@
+// backfillFinancials.js — gives seeded data the money records the live app now writes.
+//
+// The seeds insert bookings, memberships and organizations directly. Call this at the end of
+// a seed run so those rows have matching payments, membership expiry dates and org invoices,
+// exactly as if they had gone through the real booking / checkout / billing flows.
+// It only touches rows that are still missing their records, so it is safe to run twice.
+
+import { addDays, previousMonthPeriod } from '../utils/time.js'
+
+const METHODS = ['card', 'instapay', 'vodafone_cash', 'fawry']
+
+export function backfillFinancials(db) {
+  const today = new Date().toISOString().slice(0, 10)
+  const inThirtyDays = new Date(Date.now() + 30 * 86400000).toISOString().replace(/\.\d{3}Z$/, 'Z')
+
+  // 1. Paid memberships that are still active last 30 days from now (so the demo stays usable).
+  db.prepare(
+    `UPDATE subscriptions SET expires_at = ?
+     WHERE status = 'active' AND source = 'self' AND expires_at IS NULL`
+  ).run(inThirtyDays)
+
+  // 2. A payment for every self-paid booking (org members' sessions are covered by their org).
+  const missing = db
+    .prepare(
+      `SELECT b.id, b.client_id, b.specialist_id, b.price_egp, b.status, b.created_at, b.cancelled_at
+       FROM bookings b
+       JOIN users u ON u.id = b.client_id
+       JOIN specialists s ON s.user_id = b.specialist_id
+       WHERE u.organization_id IS NULL AND s.organization_id IS NULL AND b.price_egp > 0
+         AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.booking_id = b.id)`
+    )
+    .all()
+  const insertPayment = db.prepare(
+    `INSERT INTO payments (client_id, specialist_id, kind, booking_id, amount_egp, method, status, reference, refunded_at, created_at)
+     VALUES (?, ?, 'session', ?, ?, ?, ?, ?, ?, ?)`
+  )
+  for (const b of missing) {
+    const refunded = b.status === 'cancelled'
+    insertPayment.run(
+      b.client_id,
+      b.specialist_id,
+      b.id,
+      b.price_egp,
+      METHODS[b.id % METHODS.length],
+      refunded ? 'refunded' : 'paid',
+      `SES-${String(b.id).padStart(6, '0')}`,
+      refunded ? b.cancelled_at || b.created_at : null,
+      b.created_at
+    )
+  }
+
+  // 3. Monthly seat invoices for the last two full months, for organizations that had members.
+  const orgs = db.prepare('SELECT id, seat_price_egp FROM organizations').all()
+  const seatsAt = db.prepare(
+    `SELECT COUNT(*) AS c FROM users WHERE organization_id = ? AND role = 'client' AND date(created_at) <= ?`
+  )
+  const hasInvoice = db.prepare('SELECT 1 FROM org_invoices WHERE organization_id = ? AND period_start = ?')
+  const insertInvoice = db.prepare(
+    `INSERT INTO org_invoices
+       (organization_id, period_start, period_end, seats_billed, seat_price_egp, amount_egp, status, reference, issued_at, paid_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`
+  )
+  const lastMonth = previousMonthPeriod(today)
+  const monthBefore = previousMonthPeriod(lastMonth.start)
+  for (const org of orgs) {
+    for (const period of [monthBefore, lastMonth]) {
+      if (hasInvoice.get(org.id, period.start)) continue
+      const seats = seatsAt.get(org.id, period.end).c
+      if (seats === 0) continue
+      const issuedAt = `${addDays(period.end, 1)}T08:00:00Z`
+      insertInvoice.run(
+        org.id,
+        period.start,
+        period.end,
+        seats,
+        org.seat_price_egp,
+        seats * org.seat_price_egp,
+        `INV-${org.id}-${period.start.slice(0, 7).replace('-', '')}`,
+        issuedAt,
+        `${addDays(period.end, 3)}T09:00:00Z`
+      )
+    }
+  }
+}

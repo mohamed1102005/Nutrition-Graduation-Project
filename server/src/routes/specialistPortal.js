@@ -16,6 +16,10 @@ import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
 import { notify } from '../services/notify.js'
 import { cairoToday, addDays, daysBetween } from '../utils/time.js'
+import { toCamelCase } from '../utils/case.js'
+import { PLATFORM_COMMISSION, cancelBookingWithRefund, endCareTeamIfNoBookings } from '../services/payments.js'
+import { getSpecialistEarnings, listSpecialistSessions, weeklyNetSeries } from '../services/earnings.js'
+import { markEarned } from '../services/bookingLifecycle.js'
 
 const router = Router()
 
@@ -652,7 +656,7 @@ router.get('/schedule', (req, res) => {
       u.email AS client_email,
       cp.goal AS client_goal
     FROM availability_slots s
-    LEFT JOIN bookings b ON b.slot_id = s.id AND b.status IN ('confirmed', 'pending', 'completed')
+    LEFT JOIN bookings b ON b.slot_id = s.id AND b.status IN ('confirmed', 'pending', 'completed', 'no_show')
     LEFT JOIN users u ON u.id = b.client_id
     LEFT JOIN client_profiles cp ON cp.user_id = u.id
     WHERE s.specialist_id = ?
@@ -802,10 +806,85 @@ router.patch('/bookings/:id/complete', (req, res) => {
     })
   }
 
-  db.prepare("UPDATE bookings SET status = 'completed' WHERE id = ?").run(booking.id)
+  markEarned(booking.id, booking.specialist_id, 'completed')
   notify(booking.client_id, 'booking_completed', 'Session completed', `${req.user.name} marked your session as completed.`, '/app/bookings')
 
   res.json({ data: { success: true, booking: { id: booking.id, status: 'completed' } } })
+})
+
+/**
+ * PATCH /api/specialist/bookings/:id/no-show
+ * The client never joined. The slot was reserved for them, so the session is forfeited:
+ * it counts as earned (and is paid out) but is clearly marked as a no-show.
+ */
+router.patch('/bookings/:id/no-show', (req, res) => {
+  const booking = loadOwnBooking(Number(req.params.id), req.user.id)
+  if (!booking) {
+    return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Booking not found.' } })
+  }
+  if (booking.status !== 'confirmed') {
+    return res.status(409).json({
+      error: { code: 'INVALID_STATUS', message: `Cannot mark a booking with status "${booking.status}" as a no-show.` },
+    })
+  }
+  if (new Date(booking.starts_at).getTime() > Date.now()) {
+    return res.status(409).json({
+      error: { code: 'TOO_EARLY', message: 'You can only mark a no-show after the session start time.' },
+    })
+  }
+
+  markEarned(booking.id, booking.specialist_id, 'no_show')
+  notify(booking.client_id, 'booking_no_show', 'Session missed', `${req.user.name} marked your session as missed. It cannot be refunded.`, '/app/bookings')
+
+  res.json({ data: { success: true, booking: { id: booking.id, status: 'no_show' } } })
+})
+
+/**
+ * GET /api/specialist/earnings
+ * What this specialist has earned from the platform: totals, weekly trend,
+ * each earned session, and the payouts already sent.
+ */
+router.get('/earnings', (req, res) => {
+  const specialistId = req.user.id
+  const totals = getSpecialistEarnings(specialistId)
+
+  const payouts = db
+    .prepare(
+      `SELECT id, amount_egp, platform_cut_egp, net_payout_egp, period_start, period_end, status, reference, paid_at
+       FROM payouts WHERE specialist_id = ? AND status = 'paid' ORDER BY paid_at DESC, id DESC LIMIT 50`
+    )
+    .all(specialistId)
+    .map(toCamelCase)
+
+  res.json({
+    data: {
+      paidByPlatform: totals.paidByPlatform,
+      commissionRate: PLATFORM_COMMISSION,
+      totals: {
+        sessions: totals.sessions,
+        gross: totals.gross,
+        commission: totals.commission,
+        net: totals.net,
+        paid: totals.paid,
+        owed: totals.owed,
+        lastPaidAt: totals.lastPaidAt,
+        upcomingSessions: totals.upcomingSessions,
+        upcomingNet: totals.upcomingNet,
+      },
+      weekly: weeklyNetSeries(specialistId, 12),
+      sessions: listSpecialistSessions(specialistId, 50).map((s) => ({
+        id: s.id,
+        status: s.status,
+        sessionType: s.session_type,
+        startsAt: s.starts_at,
+        clientName: s.client_name,
+        gross: s.gross,
+        commission: s.commission,
+        net: s.net,
+      })),
+      payouts,
+    },
+  })
 })
 
 /**
@@ -829,12 +908,11 @@ router.patch('/bookings/:id/cancel', (req, res) => {
     })
   }
 
-  db.transaction(() => {
-    db.prepare("UPDATE bookings SET status = 'cancelled', cancelled_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?").run(booking.id)
-    db.prepare('UPDATE availability_slots SET is_booked = 0 WHERE id = ?').run(booking.slot_id)
-  })()
+  // The client always gets their money (or package credit) back when the specialist cancels.
+  cancelBookingWithRefund(booking.id)
+  endCareTeamIfNoBookings(booking.client_id, booking.specialist_id)
 
-  notify(booking.client_id, 'booking_cancelled', 'Session cancelled by your specialist', `${req.user.name} cancelled your session. Please pick a new time.`, '/app/bookings')
+  notify(booking.client_id, 'booking_cancelled', 'Session cancelled by your specialist', `${req.user.name} cancelled your session and it was refunded. Please pick a new time.`, '/app/bookings')
 
   res.json({ data: { success: true, booking: { id: booking.id, status: 'cancelled' } } })
 })

@@ -7,6 +7,7 @@ import bcrypt from 'bcryptjs'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join, dirname } from 'node:path'
+import { backfillFinancials } from './backfillFinancials.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const defaultDbPath = join(__dirname, '../../data/rebound.db')
@@ -757,11 +758,8 @@ const seedAll = db.transaction(() => {
   // Settle payout for Coach Karim: gross 700 EGP, 20% cut (140 EGP), net payout 560 EGP (Paid)
   insertPayout.run(karimId, 700, 140, 560, dateStr(-28), dateStr(-14), 'paid', 'PAY-KA-9902', dateStr(-14) + 'T16:30:00Z', dateStr(-14) + 'T12:30:00Z')
 
-  // Pending payout for Dr. Mona: gross 450 EGP, 20% cut (90 EGP), net 360 EGP (Pending)
-  insertPayout.run(monaId, 450, 90, 360, dateStr(-14), dateStr(0), 'pending', 'PAY-MF-9903', null, dateStr(-1) + 'T10:00:00Z')
-
-  // Pending payout for Hana: gross 500 EGP, 20% cut (100 EGP), net 400 EGP (Pending)
-  insertPayout.run(hanaId, 500, 100, 400, dateStr(-14), dateStr(0), 'pending', 'PAY-HI-9904', null, dateStr(-2) + 'T11:00:00Z')
+  // No "pending" payout rows: what a specialist is still owed is always computed from
+  // delivered sessions minus paid payouts (services/earnings.js), never stored.
 
   // -------------------------------------------------------------------------
   // 13. Specialist Ratings and Reviews (Verified Clients Anti-Spam Enforced)
@@ -1124,5 +1122,7 @@ const seedAll = db.transaction(() => {
 })
 
 seedAll()
+// Payments for the seeded bookings, membership expiry dates and org seat invoices.
+backfillFinancials(db)
 db.close()
 

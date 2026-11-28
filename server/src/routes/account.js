@@ -106,6 +106,13 @@ const specialistProfileSchema = z
 router.put('/specialist-profile', requireRole('specialist'), validate(specialistProfileSchema), (req, res) => {
   const { bio, city, rateEgp, yearsExperience, languages, focusTags } = req.body
 
+  // Organization specialists are paid by their organization, so they cannot price sessions.
+  if (rateEgp !== undefined && req.user.organizationId) {
+    return res.status(403).json({
+      error: { code: 'ORG_SPECIALIST_RATE', message: 'Organization specialists are paid by their organization and cannot set a session rate.' },
+    })
+  }
+
   db.prepare(
     `UPDATE specialists SET
        bio = COALESCE(?, bio),
