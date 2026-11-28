@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   RefreshCw,
   Send,
@@ -9,97 +9,18 @@ import {
   Utensils,
   HeartPulse,
   BrainCircuit,
-  Info,
   Check,
-  Flame,
-  ArrowRight,
-  Clock,
-  Layers,
-  Activity,
-  AlertTriangle,
 } from 'lucide-react'
-import { Btn, Card, Chip, Field, inputCls, PageHead, SafetyCallout, Segment, Skeleton, SVC } from '../../ui'
+import { Btn, Card, Chip, Field, inputCls, SafetyCallout, Segment, Skeleton, SVC } from '../../ui'
 import { api } from '../../api'
+import type { AiDraftItem, AiDraftMeal, AiPlanDraft } from '../../api/client'
 import { useLanguage } from '../../context/LanguageContext'
 
 type Svc = 'move' | 'eat' | 'recover'
 
 const equipmentOpts = ['Full Gym', 'Dumbbells', 'Resistance Bands', 'Bodyweight Only']
-const diets = ['No restriction', 'High protein', 'Vegetarian', 'Low carb']
 
-function build(days: number, goal: string, diet: string, kneeSafe: boolean, isAr = false) {
-  const trainDays = [[0, 2, 4], [0, 2, 4, 5], [0, 1, 3, 4, 5], [0, 1, 2, 3, 4, 5]][Math.min(Math.max(days, 3), 6) - 3]
-  const dayNamesEn = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-  const dayNamesAr = ['الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد']
-  const dayNames = isAr ? dayNamesAr : dayNamesEn
-
-  const lower = isAr
-    ? (kneeSafe ? 'قرفصاء صندوقية حتى 60° (حماية الركبة)' : 'قرفصاء خلفية كاملة المدى')
-    : (kneeSafe ? 'Box Squats to 60° (Knee-Safe)' : 'Back Squats (Full Depth)')
-
-  const sessionsEn = ['Upper Push & Core', 'Lower Body Rehab Focus', 'Upper Pull & Posture', 'Full Body Conditioning', 'Posterior Chain & Core', 'Upper Hypertrophy']
-  const sessionsAr = ['دفع علوي وعضلات الجذع', 'تأهيل الجزء السفلي والمفصل', 'سحب علوي وتحسين القوام', 'لياقة وتكييف بدني شامل', 'السلسلة الخلفية وعضلات الجذع', 'تضخيم الجزء العلوي']
-  const sessions = isAr ? sessionsAr : sessionsEn
-
-  const move = dayNames.map((d, i) => {
-    const k = trainDays.indexOf(i)
-    if (k < 0) return { d, t: isAr ? 'استشفاء نشط أو 45 دقيقة مشي خارجي معتدل' : 'Active Recovery or 45-min brisk outdoor walk' }
-    const s = sessions[k % sessions.length]
-    if (isAr) {
-      return { d, t: s.includes('تأهيل') ? `${s}: ${lower}، ودفع الحوض غلوت بريدج (45 دقيقة)` : `${s}: 4 تمارين محسوبة بالأحمال (45 دقيقة)` }
-    }
-    return { d, t: s.includes('Lower') ? `${s}: ${lower}, Glute Hip Thrusts (45m)` : `${s}: 4 calibrated exercises (45m)` }
-  })
-
-  const kcal = goal === 'Lose fat' ? 1850 : goal === 'Build muscle' ? 2550 : 2150
-  const protein = goal === 'Lose fat' ? 135 : goal === 'Build muscle' ? 155 : 125
-
-  const baseEn: Record<string, string> = {
-    'No restriction': 'Foul medames & boiled eggs, charcoal grilled chicken breast with basmati rice, lean kofta with tahini',
-    Vegetarian: 'Foul medames & eggs, yellow lentil soup with bulgur, grilled halloumi cheese with garden salad',
-    'High protein': 'Egg white omelet & foul, marinated chicken breast with roasted sweet potato, cottage cheese with walnuts',
-    'Low carb': 'Scrambled eggs with avocado, grilled sea bass with sautéed greens, lean beef strips with steamed vegetables',
-  }
-
-  const baseAr: Record<string, string> = {
-    'No restriction': 'فول مدمس وبيض مسلوق، صدور دجاج مشوية على الفحم مع أرز بسمتي، كفتة مشوية قليلة الدهن مع طحينة',
-    Vegetarian: 'فول مدمس وبيض، شوربة عدس أصفر مع برغل، جبن حلوم مشوي مع سلطة خضراء',
-    'High protein': 'أومليت بياض بيض وفول، صدور دجاج متبلة مع بطاطا مشوية، جبن قريش مع عين جمل',
-    'Low carb': 'بيض مخفوق مع أفوكادو، سمك قاروص مشوي مع خضار سوتيه، شرائح لحم بقري قليل الدهن مع خضار على البخار',
-  }
-
-  const base = isAr ? baseAr : baseEn
-
-  const eat = isAr
-    ? [
-        { d: 'المستهدف اليومي', t: `${kcal.toLocaleString('en-US')} سعرة حرارية · ${protein} جم بروتين · 2.5 لتر ماء` },
-        { d: 'الوجبات الرئيسية', t: base[diet] || base['No restriction'] },
-        { d: 'الترطيب وشرب الماء', t: '2.5 إلى 3.0 لتر يومياً (تزداد في أيام التدريب)' },
-        { d: 'المرونة ونمط الحياة', t: 'وجبة اجتماعية مفتوحة واحدة في عطلة نهاية الأسبوع ضمن حصص محددة' },
-      ]
-    : [
-        { d: 'Daily Target', t: `${kcal.toLocaleString('en-US')} kcal · ${protein}g protein · 2.5L water` },
-        { d: 'Primary Meals', t: base[diet] || base['No restriction'] },
-        { d: 'Hydration', t: '2.5 to 3.0 Litres daily (drink more on training days)' },
-        { d: 'Flexibility', t: 'One structured social meal on weekend within portion targets' },
-      ]
-
-  const recover = isAr
-    ? [
-        { d: 'البروتوكول اليومي', t: 'تمارين إيزومترية للفخذ الرباعي، تزلج الكعب، ورفع الساق المنتهي (15 دقيقة)' },
-        { d: 'بعد التمرين', t: 'تدليك الفوم رولر لعضلات الفخذ الخارجية والسمانة (دقيقتان لكل جانب)' },
-        { d: 'مستهدف النوم', t: '7.5 إلى 8.5 ساعات نوم متواصل للتعافي واستشفاء الجهاز العصبي' },
-        { d: 'الأمان السريري', t: 'متابعة مؤشر الألم يومياً. إيقاف التحميل فوراً إذا تجاوز الشعور بالألم 4/10.' },
-      ]
-    : [
-        { d: 'Daily Protocol', t: 'Isometric Quad sets, heel slides & terminal leg raises (15 mins)' },
-        { d: 'Post-Workout', t: 'Foam roll vastus lateralis & calf bellies (2 min/side)' },
-        { d: 'Sleep Target', t: '7.5 to 8.5 hours uninterrupted restorative sleep' },
-        { d: 'Clinical Safety', t: 'Daily pain score tracking. Cease loading if discomfort exceeds 4/10.' },
-      ]
-
-  return { move, eat, recover }
-}
+const sum = (xs: (number | null | undefined)[]) => xs.reduce<number>((a, b) => a + (b || 0), 0)
 
 export default function AiPlan() {
   const { t, lang, isRtl } = useLanguage()
@@ -128,70 +49,77 @@ export default function AiPlan() {
 
   const [goal, setGoal] = useState('Lose fat')
   const [days, setDays] = useState('4')
-  const [injury, setInjury] = useState(isAr ? 'تأهيل الركبة، تحديد القرفصاء بزاوية 60 درجة' : 'Knee rehab, squats limited to 60 degrees')
+  const [injury, setInjury] = useState('')
   const [equip, setEquip] = useState<string[]>(['Full Gym'])
   const [diet, setDiet] = useState('No restriction')
   const [phase, setPhase] = useState<'idle' | 'loading' | 'done'>('idle')
   const [loadingStep, setLoadingStep] = useState(0)
-  const [plan, setPlan] = useState<ReturnType<typeof build> | null>(null)
+  const [draft, setDraft] = useState<AiPlanDraft | null>(null)
+  const [source, setSource] = useState<'ai' | 'fallback'>('fallback')
+  const [selDay, setSelDay] = useState('1')
   const [requestId, setRequestId] = useState<number | null>(null)
   const [sent, setSent] = useState(false)
   const [sending, setSending] = useState(false)
   const [sendErr, setSendErr] = useState('')
   const [err, setErr] = useState('')
-  const timer = useRef<number>(0)
+  const [genErr, setGenErr] = useState('')
+  const stepTimer = useRef<number>(0)
 
-  useEffect(() => () => clearTimeout(timer.current), [])
+  useEffect(() => () => clearInterval(stepTimer.current), [])
 
-  useEffect(() => {
-    if (phase === 'done') {
-      const hasKneeInjury = /knee|squat|ركبة|قرفصاء/i.test(injury)
-      setPlan(build(Number(days), goal, diet, hasKneeInjury, isAr))
-    }
-  }, [lang])
+  // Monday first, like the server's dayOfWeek (1 = Monday). 1 Jan 2024 was a Monday.
+  const dayOptions = useMemo(
+    () =>
+      Array.from({ length: 7 }, (_, i) => ({
+        val: String(i + 1),
+        label: new Date(2024, 0, 1 + i).toLocaleDateString(isAr ? 'ar-EG' : 'en-US', { weekday: 'short' }),
+      })),
+    [isAr],
+  )
 
   const generate = async () => {
     if (!equip.length) return setErr(t('ai.equip_required', 'Please select at least one available equipment option.'))
     setErr('')
+    setGenErr('')
     setSent(false)
+    setSendErr('')
     setPhase('loading')
     setLoadingStep(0)
 
-    const stepInterval = setInterval(() => {
+    clearInterval(stepTimer.current)
+    stepTimer.current = window.setInterval(() => {
       setLoadingStep((s) => (s < 2 ? s + 1 : s))
     }, 450)
-
-    const hasKneeInjury = /knee|squat|ركبة|قرفصاء/i.test(injury)
 
     try {
       const res = await api.generateAiPlan({
         goal,
         daysPerWeek: Number(days),
         equipment: equip,
-        injuries: hasKneeInjury ? [{ bodyArea: 'Knee', painLevel: 4 }] : [],
+        // The server reads the injuries on file and any body areas named in these notes.
+        injuryNotes: injury.trim() || undefined,
         diet,
       })
-      if (res?.requestId) {
-        setRequestId(res.requestId)
-      }
-      clearInterval(stepInterval)
-      setPlan(build(Number(days), goal, diet, hasKneeInjury, isAr))
+      setRequestId(res.requestId)
+      setSource(res.source)
+      setDraft(res.draft)
+      setSelDay('1')
       setPhase('done')
     } catch (e: any) {
-      console.error('AI plan generation error, falling back to local template:', e)
-      clearInterval(stepInterval)
-      setPlan(build(Number(days), goal, diet, hasKneeInjury, isAr))
-      setPhase('done')
+      // Never show a made-up plan: the specialist would receive something different.
+      setGenErr(e?.message || t('ai.generate_failed', 'Could not build your draft. Please try again.'))
+      setPhase(draft ? 'done' : 'idle')
+    } finally {
+      clearInterval(stepTimer.current)
     }
   }
 
   const sendToSpecialist = async () => {
+    if (!requestId) return
     setSending(true)
     setSendErr('')
     try {
-      if (requestId) {
-        await api.sendAiPlan(requestId)
-      }
+      await api.sendAiPlan(requestId)
       setSent(true)
     } catch (e: any) {
       // Show the real reason (for example: book a specialist first). Never pretend it was sent.
@@ -203,13 +131,32 @@ export default function AiPlan() {
 
   const toggle = (e: string) => setEquip(equip.includes(e) ? equip.filter((x) => x !== e) : [...equip, e])
 
+  // Numbers shown in the three summary tiles come from the draft itself.
+  const stats = useMemo(() => {
+    if (!draft) return null
+    const trainingDays = new Set(draft.move.map((m) => m.dayOfWeek)).size
+    const mealDays = new Set(draft.eat.map((m) => m.dayOfWeek)).size || 1
+    const limits = [...draft.move, ...draft.recover].map((m) => m.painLimit).filter((n): n is number => typeof n === 'number')
+    return {
+      trainingDays,
+      kcal: Math.round(sum(draft.eat.map((m) => m.kcal)) / mealDays),
+      protein: Math.round(sum(draft.eat.map((m) => m.proteinG)) / mealDays),
+      ceiling: limits.length ? Math.min(...limits) : null,
+    }
+  }, [draft])
+
+  const mealLabel = (type: string) => t(`ai.meal_${type}`, type)
+  const areaLabel = (a: string) => t(`ai.area_${a}`, a.replace('_', ' '))
+  const adjustedCount = draft ? (draft.adjustments?.removedMoves.length ?? 0) + (draft.adjustments?.replacedMeals.length ?? 0) : 0
+  const dayNum = Number(selDay)
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-line pb-6">
         <div>
           <p className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-ink-2 mb-1">
-            <Sparkles size={15} aria-hidden /> {t('ai.badge', 'Gemini Health Intelligence')} · {t('ai.version_badge', 'v3.5 Clinical Tuning')}
+            <Sparkles size={15} aria-hidden /> {t('ai.badge', 'AI-assisted drafting')}
           </p>
           <h2 className="h-display text-[20px] sm:text-[22px] text-ink leading-tight">
             {t('ai.title', 'AI Protocol Co-Pilot')}
@@ -276,6 +223,7 @@ export default function AiPlan() {
               <input
                 {...p}
                 className={inputCls}
+                maxLength={300}
                 placeholder={t('ai.injuries_ph', 'e.g. Knee rehab, squats limited to 60 degrees')}
                 value={injury}
                 onChange={(e) => setInjury(e.target.value)}
@@ -335,16 +283,17 @@ export default function AiPlan() {
                 <p className="text-xs text-ink-2">{t('ai_plan.safeguard_sub', 'AI generates the draft; your dedicated specialists review and approve it before execution.')}</p>
               </div>
             </div>
-            <span className="text-xs font-bold capitalize text-ok bg-ok-tint px-3 py-1 rounded-full shrink-0">
-              {t('ai_plan.verified_model', 'Verified Model')}
-            </span>
+            {phase === 'done' && (
+              <span className="text-xs font-bold text-ok bg-ok-tint px-3 py-1 rounded-full shrink-0">
+                {source === 'ai' ? t('ai.source_ai', 'AI-generated') : t('ai.source_rules', 'Rule-based draft')}
+              </span>
+            )}
           </div>
 
-          {/* Knee Protection Warning */}
-          {/knee|squat|ركبة|قرفصاء/i.test(injury) && (
-            <SafetyCallout title={t('ai_plan.knee_injected', 'Knee Protection Protocol Automatically Injected')}>
-              {t('ai.knee_body', 'Squats capped at 60° flexion and knee shear movements paused until Dr. Mona clears patellar tolerance. Daily pain ceiling locked at 4/10.')}
-            </SafetyCallout>
+          {genErr && (
+            <div role="alert" className="rounded-xl bg-bad-tint border border-bad/30 p-4 text-xs font-bold text-[#a02a2a]">
+              {genErr}
+            </div>
           )}
 
           {/* State: Idle */}
@@ -368,14 +317,14 @@ export default function AiPlan() {
               <div className="flex items-center gap-3">
                 <div className="size-6 rounded-full border-2 border-line border-t-ink animate-spin shrink-0" />
                 <h3 className="font-bold text-base text-ink">
-                  {t('ai.engine_working', 'Gemini Clinical Engine at Work')}
+                  {t('ai.engine_working', 'Building your draft')}
                 </h3>
               </div>
 
               <div className="space-y-3">
                 {[
                   t('ai.step_1', 'Synthesizing physiological baseline & training volume...'),
-                  t('ai.step_2', 'Injecting clinical joint angles & patellar protection barriers...'),
+                  t('ai.step_2', 'Applying your injury limits and pain ceilings...'),
                   t('ai.step_3', 'Balancing macro-nutrient targets with scheduled metabolic demand...'),
                 ].map((txt, idx) => (
                   <div key={idx} className="flex items-center gap-3 text-xs">
@@ -404,8 +353,23 @@ export default function AiPlan() {
           )}
 
           {/* State: Done */}
-          {phase === 'done' && plan && (
+          {phase === 'done' && draft && stats && (
             <div className="space-y-5">
+              {draft.needsReview && (
+                <SafetyCallout title={t('ai.review_flag_title', 'Your specialist will look at this first')}>
+                  {t('ai.review_flag_body', 'You reported high pain, or your food limits left few safe options. Heavy work is paused and a specialist checks this draft before anything starts.')}
+                </SafetyCallout>
+              )}
+
+              {draft.injuryAreas.length > 0 && (
+                <SafetyCallout title={t('ai.injury_applied_title', 'Injury protection applied')}>
+                  {t('ai.injury_applied_body', 'Movements that load these areas were removed or limited, and every item stops at a pain level of 4/10:')}{' '}
+                  {draft.injuryAreas.map(areaLabel).join(isAr ? '، ' : ', ')}
+                </SafetyCallout>
+              )}
+
+              {draft.summary && <p className="text-sm text-ink leading-relaxed">{draft.summary}</p>}
+
               {/* Executive Metrics Overview */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="p-4 rounded-xl border border-line bg-white">
@@ -413,7 +377,7 @@ export default function AiPlan() {
                     <Dumbbell size={14} aria-hidden /> {t('ai.metric_training_vol', 'Training Volume')}
                   </div>
                   <p className="num font-bold text-2xl text-ink mt-1">
-                    {days} <span className="text-base font-bold">{t('ai.days_per_wk', 'Days / Week')}</span>
+                    {stats.trainingDays} <span className="text-base font-bold">{t('ai.days_per_wk', 'Days / Week')}</span>
                   </p>
                   <p className="text-xs text-ink-2 mt-0.5">{t('ai.metric_vol_sub', 'Strength & joint stabilization')}</p>
                 </div>
@@ -423,10 +387,10 @@ export default function AiPlan() {
                     <Utensils size={14} aria-hidden /> {t('ai.metric_nutrition_target', 'Nutrition Target')}
                   </div>
                   <p className="num font-bold text-2xl text-ink mt-1">
-                    {goal === 'Lose fat' ? '1,850' : goal === 'Build muscle' ? '2,550' : '2,150'} <span className="text-xs font-normal text-ink-2">{t('common.kcal', 'kcal')}</span>
+                    {stats.kcal.toLocaleString('en-US')} <span className="text-xs font-normal text-ink-2">{t('common.kcal', 'kcal')}</span>
                   </p>
                   <p className="text-xs text-ink-2 mt-0.5">
-                    {goal === 'Lose fat' ? '135g' : '155g'} {t('ai.protein_daily', 'protein daily')}
+                    {stats.protein}g {t('ai.protein_daily', 'protein daily')}
                   </p>
                 </div>
 
@@ -435,11 +399,25 @@ export default function AiPlan() {
                     <HeartPulse size={14} aria-hidden /> {t('ai.metric_clinical_guard', 'Clinical Guard')}
                   </div>
                   <p className="num font-bold text-2xl text-ink mt-1">
-                    4 / 10 <span className="text-xs font-normal text-ink-2">{t('ai.ceiling', 'ceiling')}</span>
+                    {stats.ceiling ?? '—'} / 10 <span className="text-xs font-normal text-ink-2">{t('ai.ceiling', 'ceiling')}</span>
                   </p>
-                  <p className="text-xs text-ink-2 mt-0.5">{t('ai.metric_knee_sub', '60° box flexion threshold')}</p>
+                  <p className="text-xs text-ink-2 mt-0.5">{t('ai.metric_ceiling_sub', 'Stop an exercise above this pain level')}</p>
                 </div>
               </div>
+
+              {adjustedCount > 0 && (
+                <p className="text-xs text-ink-2">
+                  {adjustedCount} {t('ai.adjusted_items', 'items were changed by safety checks (injuries, allergies, food limits).')}
+                </p>
+              )}
+
+              {/* Day picker */}
+              <Segment
+                label={t('ai.day_picker', 'Day of the week')}
+                options={dayOptions}
+                value={selDay}
+                onChange={setSelDay}
+              />
 
               {/* Protocol Pillars: Move, Eat, Recover */}
               <div className="grid md:grid-cols-3 gap-4">
@@ -447,6 +425,7 @@ export default function AiPlan() {
                   const S = SVC[s]
                   const I = S.Icon
                   const pillarLabel = s === 'move' ? t('pillar.move', 'Move') : s === 'eat' ? t('pillar.eat', 'Eat') : t('pillar.recover', 'Recover')
+                  const items = (draft[s] as (AiDraftItem | AiDraftMeal)[]).filter((x) => x.dayOfWeek === dayNum)
                   return (
                     <Card key={s} className="p-5 bg-white border border-line flex flex-col justify-between">
                       <div>
@@ -457,16 +436,23 @@ export default function AiPlan() {
                           <h3 className="font-bold text-sm text-ink">{pillarLabel}</h3>
                         </div>
 
-                        <ul className="space-y-2.5">
-                          {plan[s].map((r, rIdx) => (
-                            <li key={rIdx} className="p-3 rounded-xl bg-paper/50 border border-line/60">
-                              <span className="text-[12px] font-bold text-ink-2 block">
-                                {r.d}
-                              </span>
-                              <p className="text-xs font-medium text-ink mt-0.5 leading-snug">{r.t}</p>
-                            </li>
-                          ))}
-                        </ul>
+                        {items.length === 0 ? (
+                          <p className="text-xs text-ink-2 p-3">
+                            {s === 'move' ? t('ai.rest_day', 'Rest day: no training scheduled.') : t('ai.nothing_today', 'Nothing scheduled.')}
+                          </p>
+                        ) : (
+                          <ul className="space-y-2.5">
+                            {items.map((r, rIdx) => (
+                              <li key={rIdx} className="p-3 rounded-xl bg-paper/50 border border-line/60">
+                                {s === 'eat' ? (
+                                  <MealRow meal={r as AiDraftMeal} label={mealLabel((r as AiDraftMeal).mealType)} kcalLabel={t('common.kcal', 'kcal')} />
+                                ) : (
+                                  <ExerciseRow item={r as AiDraftItem} painLabel={t('ai.pain_limit', 'Pain limit')} minLabel={t('ai.min', 'min')} />
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </div>
                     </Card>
                   )
@@ -481,7 +467,7 @@ export default function AiPlan() {
                   </span>
                   <div className="min-w-0">
                     <p className="font-bold text-sm text-ink">{t('ai.ready_verification_title', 'Ready for Specialist Verification')}</p>
-                    <p className="text-xs text-ink-2 leading-relaxed mt-0.5">{t('ai.ready_verification_desc', 'Dr. Mona, Coach Karim, and Hana will review and calibrate this draft.')}</p>
+                    <p className="text-xs text-ink-2 leading-relaxed mt-0.5">{t('ai.ready_verification_desc', 'Your care team will review and adjust this draft before it becomes your plan.')}</p>
                   </div>
                 </div>
 
@@ -492,7 +478,7 @@ export default function AiPlan() {
                   <Btn
                     className="gap-2 !min-h-11 !px-4 text-sm justify-center text-center"
                     onClick={sendToSpecialist}
-                    disabled={sent || sending}
+                    disabled={sent || sending || !requestId}
                   >
                     <Send size={14} aria-hidden />
                     {sending ? t('ai.dispatching', 'Dispatching...') : sent ? t('ai.transmitted', 'Transmitted to Care Team') : t('ai.submit_review', 'Submit for Clinical Review')}
@@ -516,5 +502,39 @@ export default function AiPlan() {
         </div>
       </div>
     </div>
+  )
+}
+
+function ExerciseRow({ item, painLabel, minLabel }: { item: AiDraftItem; painLabel: string; minLabel: string }) {
+  const detail = [
+    item.sets && item.reps ? `${item.sets} × ${item.reps}` : item.reps ? String(item.reps) : null,
+    item.tempo || null,
+    item.durationMin ? `${item.durationMin} ${minLabel}` : null,
+    typeof item.painLimit === 'number' ? `${painLabel} ${item.painLimit}/10` : null,
+  ].filter(Boolean)
+  return (
+    <>
+      <span className="text-[12px] font-bold text-ink-2 block">{item.title}</span>
+      {detail.length > 0 && <p className="text-xs font-medium text-ink mt-0.5 leading-snug">{detail.join(' · ')}</p>}
+      {item.safetyNote && <p className="text-[11px] text-ink-2 mt-1 leading-snug">{item.safetyNote}</p>}
+    </>
+  )
+}
+
+function MealRow({ meal, label, kcalLabel }: { meal: AiDraftMeal; label: string; kcalLabel: string }) {
+  const macros = [
+    meal.proteinG ? `P ${meal.proteinG}g` : null,
+    meal.carbsG ? `C ${meal.carbsG}g` : null,
+    meal.fatG ? `F ${meal.fatG}g` : null,
+  ].filter(Boolean)
+  return (
+    <>
+      <span className="text-[12px] font-bold text-ink-2 block">{label}</span>
+      <p className="text-xs font-medium text-ink mt-0.5 leading-snug">{meal.title}</p>
+      <p className="num text-[11px] text-ink-2 mt-1">
+        {meal.kcal} {kcalLabel}
+        {macros.length > 0 && ` · ${macros.join(' · ')}`}
+      </p>
+    </>
   )
 }

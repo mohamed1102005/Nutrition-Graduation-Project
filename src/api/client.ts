@@ -104,6 +104,49 @@ export interface AdminOrgSummary {
   createdAt: string
 }
 
+export interface AiDraftItem {
+  dayOfWeek: number
+  title: string
+  sets?: number | null
+  reps?: string | null
+  tempo?: string | null
+  restSec?: number | null
+  durationMin?: number | null
+  painLimit?: number | null
+  safetyNote?: string | null
+}
+
+export interface AiDraftMeal {
+  dayOfWeek: number
+  mealType: string
+  title: string
+  kcal: number
+  proteinG?: number | null
+  carbsG?: number | null
+  fatG?: number | null
+}
+
+/** The plan draft the server builds, from the AI model or the rule-based generator. */
+export interface AiPlanDraft {
+  summary: string
+  disclaimer: string
+  needsReview: boolean
+  injuryAreas: string[]
+  adjustments?: { removedMoves: string[]; replacedMeals: string[] }
+  move: AiDraftItem[]
+  eat: AiDraftMeal[]
+  recover: AiDraftItem[]
+}
+
+export interface AiPlanRequest {
+  goal?: string
+  daysPerWeek?: number
+  injuries?: { bodyArea: string; painLevel: number }[]
+  injuryNotes?: string
+  equipment?: string[]
+  diet?: string
+}
+
 export type CareField = 'move' | 'eat' | 'recover'
 
 /** One specialist a client can pick at checkout. */
@@ -466,8 +509,8 @@ export const api = {
   },
 
   // --- AI Planner ---
-  async generateAiPlan(body: any) {
-    return apiFetch<{ requestId: number; source: string; draft: any }>('/ai/plan', {
+  async generateAiPlan(body: AiPlanRequest) {
+    return apiFetch<{ requestId: number; source: 'ai' | 'fallback'; provider: string; draft: AiPlanDraft }>('/ai/plan', {
       method: 'POST',
       body: JSON.stringify(body),
     })
