@@ -201,7 +201,7 @@ Priority: **P0** = needed for the demo, **P1** = should have, **P2** = only if t
 ## 6. Business rules (defaults chosen by the developer; adjust if the team decides otherwise)
 
 **Booking**
-- Create in one transaction: the slot exists, is not booked, starts in the future, and belongs to an **approved** specialist; the price comes from the package or the specialist's rate; insert the booking and set `is_booked = 1`. The client must already have the specialist on their active `care_team` (`403 NOT_ON_CARE_TEAM`): teams are assigned by the platform (individuals) or the organization (members), never picked by booking. If the slot is taken, return `409 SLOT_TAKEN`.
+- Create in one transaction: the slot exists, is not booked, starts in the future, and belongs to an **approved** specialist; the price comes from the package or the specialist's rate; insert the booking and set `is_booked = 1`. The client must already have the specialist on their active `care_team` (`403 NOT_ON_CARE_TEAM`): teams are set up at checkout (individuals: suggested by the platform, picked by the client) or by the organization (members), never by booking. If the slot is taken, return `409 SLOT_TAKEN`.
 - Cancel: only the owner, only `confirmed` bookings, and only **at least 12 hours before** the start. Set `status='cancelled'`, `cancelled_at`, and free the slot. Otherwise `409 TOO_LATE_TO_CANCEL`.
 
 **Dashboard maths**

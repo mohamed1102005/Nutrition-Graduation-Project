@@ -1,12 +1,13 @@
-// careTeam.js — the platform, not the client, picks an individual client's care team.
+// careTeam.js — an individual client's care team: the platform suggests, the client can pick.
 //
 // Rules (individual clients only; organization members are assigned by their org admin):
 // - The plan decides which fields are covered: Starter = one (trainer or dietitian),
 //   Plus = trainer + dietitian, Full Team = trainer + dietitian + physical therapist.
-// - Matching picks an approved platform specialist who has open slots, then the one with the
-//   fewest active clients, then the best average rating.
-// - A client can change a specialist (a) when they renew, or (b) when support upholds a complaint.
-//   A specialist the client complained about is never matched to them again.
+// - The platform suggests the best approved platform specialist: open slots first, then the
+//   fewest active clients, then the best average rating. At checkout (first purchase or renewal)
+//   the client can pick anyone eligible instead; whatever they leave untouched gets the suggestion.
+// - Outside checkout a specialist only changes when support upholds a complaint, or the specialist
+//   becomes unavailable. A specialist the client complained about is never offered to them again.
 
 import db from '../db/connection.js'
 import { notify } from './notify.js'
@@ -59,8 +60,11 @@ function hasUpcomingSession(clientId, specialistId) {
   )
 }
 
-/** Best platform specialist for a field, or null when nobody is available. */
-export function pickSpecialist(field, clientId, excludeIds = []) {
+/**
+ * Platform specialists a client may have in a field, best match first: open slots, then the
+ * lightest load, then the best rating. Never includes someone they complained about.
+ */
+export function rankedSpecialists(field, clientId, excludeIds = []) {
   const complained = db
     .prepare(`SELECT specialist_id FROM care_team WHERE client_id = ? AND end_reason = 'complaint'`)
     .all(clientId)
@@ -68,22 +72,52 @@ export function pickSpecialist(field, clientId, excludeIds = []) {
   const skip = [...new Set([...excludeIds, ...complained])]
   // `NOT IN (NULL)` is never true in SQL, so an empty list needs a placeholder id that matches nobody.
   const marks = skip.length ? skip.map(() => '?').join(',') : '-1'
-  return (
-    db
-      .prepare(
-        `SELECT s.user_id AS id, u.name,
-           (SELECT COUNT(*) FROM availability_slots a
-              WHERE a.specialist_id = s.user_id AND a.is_booked = 0 AND a.starts_at > ${NOW}) AS open_slots,
-           (SELECT COUNT(*) FROM care_team ct WHERE ct.specialist_id = s.user_id AND ct.status = 'active') AS load,
-           (SELECT COALESCE(AVG(r.rating), 0) FROM specialist_reviews r WHERE r.specialist_id = s.user_id) AS rating
-         FROM specialists s JOIN users u ON u.id = s.user_id
-         WHERE s.type = ? AND s.approval_status = 'approved' AND u.status = 'active'
-           AND s.organization_id IS NULL AND s.user_id NOT IN (${marks})
-         ORDER BY (open_slots > 0) DESC, load ASC, rating DESC, s.user_id ASC
-         LIMIT 1`
-      )
-      .get(TYPE_BY_FIELD[field], ...skip) ?? null
-  )
+  return db
+    .prepare(
+      `SELECT s.user_id AS id, u.name, s.photo_url AS photoUrl, s.credentials, s.bio, s.rate_egp AS rateEgp,
+         s.years_experience AS yearsExperience,
+         (SELECT COUNT(*) FROM availability_slots a
+            WHERE a.specialist_id = s.user_id AND a.is_booked = 0 AND a.starts_at > ${NOW}) AS openSlots,
+         (SELECT COUNT(*) FROM care_team ct WHERE ct.specialist_id = s.user_id AND ct.status = 'active') AS load,
+         (SELECT COALESCE(AVG(r.rating), 0) FROM specialist_reviews r WHERE r.specialist_id = s.user_id) AS rating,
+         (SELECT COUNT(*) FROM specialist_reviews r WHERE r.specialist_id = s.user_id) AS reviewsCount
+       FROM specialists s JOIN users u ON u.id = s.user_id
+       WHERE s.type = ? AND s.approval_status = 'approved' AND u.status = 'active'
+         AND s.organization_id IS NULL AND s.user_id NOT IN (${marks})
+       ORDER BY (openSlots > 0) DESC, load ASC, rating DESC, s.user_id ASC`
+    )
+    .all(TYPE_BY_FIELD[field], ...skip)
+}
+
+/** The platform's own pick for a field, or null when nobody is available. */
+export function pickSpecialist(field, clientId, excludeIds = []) {
+  return rankedSpecialists(field, clientId, excludeIds)[0] ?? null
+}
+
+/** Starter covers a single specialist, so the client chooses one trainer or dietitian. */
+export const isPickOne = (planName) => planName !== 'Plus' && planName !== 'Full Team'
+
+/**
+ * What the client can choose from for a plan: per field the eligible specialists (best match
+ * first) and who they have now. `defaultChoices` is the platform's suggestion: the current
+ * specialist where there is one, otherwise the best match.
+ */
+export function listOptions(clientId, planName) {
+  const profile = db.prepare('SELECT goal FROM client_profiles WHERE user_id = ?').get(clientId)
+  const current = getActiveTeam(clientId)
+  const wanted = fieldsForPlan(planName, profile?.goal, current.map((c) => c.field))
+  const pickOne = isPickOne(planName)
+  const fields = (pickOne ? ['move', 'eat'] : wanted).map((field) => {
+    const list = rankedSpecialists(field, clientId)
+    const currentId = current.find((c) => c.field === field)?.specialistId ?? null
+    const specialists = list.map((s) => ({ ...s, suggested: false }))
+    const suggestedId = currentId ?? specialists[0]?.id ?? null
+    for (const s of specialists) s.suggested = s.id === suggestedId
+    return { field, currentId, suggestedId, specialists }
+  })
+  const defaultChoices = {}
+  for (const f of fields) if (wanted.includes(f.field) && f.suggestedId) defaultChoices[f.field] = f.suggestedId
+  return { pickOne, fields, defaultChoices }
 }
 
 function endAssignment(clientId, specialistId, reason) {
@@ -104,38 +138,53 @@ function startAssignment(clientId, specialistId, clientName) {
 
 /**
  * Brings an individual client's care team in line with their plan.
- *  - planName:     the plan just bought or renewed
- *  - changeFields: fields where the client asked for a different specialist (renewal only)
- *  - fillOnly:     only add missing specialists; never end anyone (used to heal gaps)
- * Throws a 409 (nothing written) when a requested change is not possible.
+ *  - planName:  the plan just bought or renewed
+ *  - choices:   { field: specialistId } the client picked themselves (checkout). Anything they
+ *               did not pick is filled with the platform's suggestion.
+ *  - fillOnly:  only add missing specialists; never end anyone (used to heal gaps)
+ * Throws a 400/409 (nothing written) when a pick is not possible.
  * Returns { team, added, ended, unfilled }.
  */
-export function assignCareTeam(clientId, { planName, changeFields = [], fillOnly = false }) {
+export function assignCareTeam(clientId, { planName, choices = {}, fillOnly = false }) {
   const none = { team: getActiveTeam(clientId), added: [], ended: [], unfilled: [] }
   if (!isIndividual(clientId)) return none
 
   const profile = db.prepare('SELECT goal FROM client_profiles WHERE user_id = ?').get(clientId)
   const client = db.prepare('SELECT name FROM users WHERE id = ?').get(clientId)
   const current = getActiveTeam(clientId)
-  const wanted = fieldsForPlan(planName, profile?.goal, current.map((c) => c.field))
+  const picked = Object.keys(choices)
+
+  // Starter is one specialist: the one the client picked, else the field they already have, else their goal's.
+  let wanted
+  if (isPickOne(planName) && picked.length > 0) {
+    if (picked.length > 1 || !['move', 'eat'].includes(picked[0])) {
+      throw fail(400, 'INVALID_CHOICE', 'This plan includes one specialist: choose a trainer or a dietitian.')
+    }
+    wanted = [picked[0]]
+  } else {
+    wanted = fieldsForPlan(planName, profile?.goal, current.map((c) => c.field))
+  }
 
   const toEnd = [] // { specialistId, reason }
   const toAdd = [] // { field, specialist }
   const unfilled = []
 
-  // 1. Requested changes: a different specialist in the same field, decided before anything is written.
-  for (const field of changeFields) {
+  // 1. The client's own picks, validated before anything is written.
+  for (const field of picked) {
+    if (!wanted.includes(field)) {
+      throw fail(400, 'INVALID_CHOICE', `Your plan does not include a ${field} specialist.`)
+    }
+    const chosen = rankedSpecialists(field, clientId).find((s) => s.id === Number(choices[field]))
+    if (!chosen) throw fail(409, 'SPECIALIST_UNAVAILABLE', 'That specialist is not available to you. Please pick someone else.')
     const old = current.find((c) => c.field === field)
-    if (!old || !wanted.includes(field)) continue
-    if (hasUpcomingSession(clientId, old.specialistId)) {
-      throw fail(409, 'UPCOMING_SESSION', `You still have an upcoming session with ${old.name}. Finish or cancel it before changing specialist.`)
+    if (old?.specialistId === chosen.id) continue
+    if (old) {
+      if (hasUpcomingSession(clientId, old.specialistId)) {
+        throw fail(409, 'UPCOMING_SESSION', `You still have an upcoming session with ${old.name}. Finish or cancel it before changing specialist.`)
+      }
+      toEnd.push({ specialistId: old.specialistId, reason: 'changed' })
     }
-    const next = pickSpecialist(field, clientId, [old.specialistId])
-    if (!next) {
-      throw fail(409, 'NO_REPLACEMENT', `No other ${field} specialist is available right now. Keep ${old.name} or try again later.`)
-    }
-    toEnd.push({ specialistId: old.specialistId, reason: 'changed' })
-    toAdd.push({ field, specialist: next })
+    toAdd.push({ field, specialist: chosen })
   }
 
   // 2. Fields the plan covers but the client has nobody for.

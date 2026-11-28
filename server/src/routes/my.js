@@ -8,16 +8,36 @@ import db from '../db/connection.js'
 import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { getActiveSubscription } from '../services/subscriptions.js'
-import { assignCareTeam } from '../services/careTeam.js'
+import { assignCareTeam, listOptions } from '../services/careTeam.js'
 import { mapTypeToField } from './org.js'
 
 const router = Router()
 
 /**
+ * GET /api/my/care-team/options?plan=Plus
+ * What an individual client can choose from at checkout: per field the eligible platform
+ * specialists (best match first) and who they have now, plus the platform's suggestion in
+ * `defaultChoices`. Starter (`pickOne`) lists trainers and dietitians but covers just one.
+ */
+router.get('/care-team/options', requireAuth, requireRole('client'), (req, res) => {
+  const plan = String(req.query.plan ?? '')
+  if (!['Starter', 'Plus', 'Full Team'].includes(plan)) {
+    return res.status(400).json({ error: { code: 'INVALID_PLAN', message: "plan must be 'Starter', 'Plus' or 'Full Team'." } })
+  }
+  const user = db.prepare('SELECT organization_id FROM users WHERE id = ?').get(req.user.id)
+  if (user?.organization_id) {
+    return res.status(409).json({
+      error: { code: 'ORG_MEMBER', message: 'Your organization assigns your specialists.' },
+    })
+  }
+  res.json({ data: listOptions(req.user.id, plan) })
+})
+
+/**
  * GET /api/my/specialists
  * Returns the authenticated client's active care_team specialists.
  *
- * Individuals never pick their team: the platform matches it when they subscribe. If a
+ * Individuals pick (or accept the platform's suggestion for) their team at checkout. If a
  * specialist was released and nobody was free at that moment, this call fills the gap.
  * Also reports whether the client has a membership, so the page can say what happens next.
  */

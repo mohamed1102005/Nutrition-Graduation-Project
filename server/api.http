@@ -340,13 +340,17 @@ Content-Type: application/json
   "method": "card"
 }
 
-### 40b. Renewal: ask for a different trainer (move), dietitian (eat) or PT (recover).
-###      Specialists are assigned by the platform; changing is only allowed at renewal.
+### 40b. See who the client can pick per field (the platform suggestion is in defaultChoices)
+# GET {{baseUrl}}/api/my/care-team/options?plan=Plus
+# Authorization: Bearer {{loginSara.response.body.data.token}}
+
+### 40c. Checkout with the client's own pick for the trainer (move); the dietitian is suggested.
+###      Also how a client changes a specialist at renewal.
 # POST {{baseUrl}}/api/checkout
 # Authorization: Bearer {{loginSara.response.body.data.token}}
 # Content-Type: application/json
 #
-# { "planName": "Plus", "method": "card", "changeFields": ["move"] }
+# { "planName": "Plus", "method": "card", "choices": { "move": 4 } }
 
 ### 41. GET client current active subscription
 GET {{baseUrl}}/api/checkout/current

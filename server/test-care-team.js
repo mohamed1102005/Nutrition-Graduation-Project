@@ -1,7 +1,8 @@
-// test-care-team.js — the platform assigns an individual client's care team.
+// test-care-team.js — the platform suggests an individual client's care team, the client can pick.
 //
-// Covers: matching by plan, load balancing, booking only your own team, changing a specialist at
-// renewal, an upheld complaint (never re-matched, sessions refunded), organization members, and a
+// Covers: matching by plan, load balancing, the options list and the client's own picks (first
+// purchase, Starter, invalid picks), booking only your own team, changing a specialist at renewal,
+// an upheld complaint (never offered again, sessions refunded), organization members, and a
 // specialist who becomes unavailable.
 //
 // Run `npm run db:reset` first. This suite mutates the database.
@@ -98,6 +99,54 @@ async function run() {
     assert.deepStrictEqual(fieldsOf(activeTeam(full.user.id)), ['nutritionist', 'physical_therapist', 'trainer'])
     ok('Full Team gets a trainer, a dietitian and a physical therapist')
 
+    // ── The client can pick ────────────────────────────────────────────────
+    console.log('--- Choosing ---')
+    const chooser = await signup('Chooser Client')
+    r = await call('GET', '/my/care-team/options?plan=Full%20Team', chooser.token)
+    assert.strictEqual(r.status, 200)
+    const opts = r.json.data
+    assert.strictEqual(opts.pickOne, false)
+    assert.deepStrictEqual(opts.fields.map((x) => x.field), ['move', 'eat', 'recover'])
+    assert.ok(opts.fields.every((x) => x.specialists.length >= 2), 'there is a real choice in every field')
+    for (const x of opts.fields) assert.strictEqual(opts.defaultChoices[x.field], x.specialists[0].id, 'the suggestion is the best match')
+    ok('The options list offers every eligible specialist per field and marks the platform suggestion')
+
+    const notSuggested = opts.fields.find((x) => x.field === 'move').specialists.find((x) => !x.suggested)
+    r = await call('POST', '/checkout', chooser.token, { planName: 'Full Team', method: 'card', choices: { move: notSuggested.id } })
+    assert.strictEqual(r.status, 201, JSON.stringify(r.json))
+    const chooserTeam = activeTeam(chooser.user.id)
+    assert.strictEqual(chooserTeam.find((x) => x.type === 'trainer').id, notSuggested.id, 'the trainer they picked, not the suggestion')
+    assert.strictEqual(chooserTeam.length, 3, 'the fields they left alone got the suggestion')
+    ok('A client can pick their own trainer and the rest of the team is suggested')
+
+    const badPick = await signup('Bad Pick')
+    const pt = db.prepare("SELECT user_id AS id FROM specialists WHERE type = 'physical_therapist' AND organization_id IS NULL AND approval_status = 'approved' LIMIT 1").get()
+    const orgTrainer = db.prepare("SELECT user_id AS id FROM specialists WHERE type = 'trainer' AND organization_id IS NOT NULL LIMIT 1").get()
+    r = await call('POST', '/checkout', badPick.token, { planName: 'Plus', method: 'card', choices: { move: pt.id } })
+    assert.strictEqual(r.status, 409)
+    assert.strictEqual(r.json.error.code, 'SPECIALIST_UNAVAILABLE')
+    r = await call('POST', '/checkout', badPick.token, { planName: 'Plus', method: 'card', choices: { move: orgTrainer.id } })
+    assert.strictEqual(r.status, 409)
+    r = await call('POST', '/checkout', badPick.token, { planName: 'Plus', method: 'card', choices: { recover: pt.id } })
+    assert.strictEqual(r.status, 400)
+    assert.strictEqual(r.json.error.code, 'INVALID_CHOICE')
+    assert.strictEqual((await call('GET', '/checkout/current', badPick.token)).json.data.subscription, null, 'a refused pick charges nothing')
+    ok('A wrong-field, organization or out-of-plan pick is refused and nothing is charged')
+
+    const starter = await signup('Starter Pick', 'build_muscle')
+    r = await call('GET', '/my/care-team/options?plan=Starter', starter.token)
+    assert.strictEqual(r.json.data.pickOne, true)
+    assert.deepStrictEqual(Object.keys(r.json.data.defaultChoices), ['move'], 'the suggestion follows their goal')
+    const dietitianPick = r.json.data.fields.find((x) => x.field === 'eat').specialists[0]
+    const trainerPick = r.json.data.fields.find((x) => x.field === 'move').specialists[0]
+    r = await call('POST', '/checkout', starter.token, { planName: 'Starter', method: 'card', choices: { move: trainerPick.id, eat: dietitianPick.id } })
+    assert.strictEqual(r.status, 400)
+    assert.strictEqual(r.json.error.code, 'INVALID_CHOICE')
+    r = await call('POST', '/checkout', starter.token, { planName: 'Starter', method: 'card', choices: { eat: dietitianPick.id } })
+    assert.strictEqual(r.status, 201)
+    assert.deepStrictEqual(activeTeam(starter.user.id).map((x) => x.id), [dietitianPick.id])
+    ok('Starter lets the client pick one specialist, a trainer or a dietitian')
+
     // ── Booking is limited to your team ────────────────────────────────────
     console.log('--- Booking ---')
     const fullTrainer = activeTeam(full.user.id).find((x) => x.type === 'trainer')
@@ -117,7 +166,7 @@ async function run() {
     // ── Changing at renewal ────────────────────────────────────────────────
     console.log('--- Renewal ---')
     db.prepare("UPDATE subscriptions SET expires_at = '2000-01-01T00:00:00Z' WHERE client_id = ?").run(full.user.id)
-    r = await call('POST', '/checkout', full.token, { planName: 'Full Team', method: 'card', changeFields: ['move'] })
+    r = await call('POST', '/checkout', full.token, { planName: 'Full Team', method: 'card', choices: { move: otherTrainer.id } })
     assert.strictEqual(r.status, 409)
     assert.strictEqual(r.json.error.code, 'UPCOMING_SESSION')
     const liveSubs = db.prepare(`SELECT COUNT(*) AS c FROM subscriptions WHERE client_id = ? AND expires_at > strftime('%Y-%m-%dT%H:%M:%SZ','now')`).get(full.user.id).c
@@ -126,15 +175,15 @@ async function run() {
 
     r = await call('PATCH', `/bookings/${upcoming.id}/cancel`, full.token)
     assert.strictEqual(r.status, 200)
-    r = await call('POST', '/checkout', full.token, { planName: 'Full Team', method: 'card', changeFields: ['move'] })
+    r = await call('POST', '/checkout', full.token, { planName: 'Full Team', method: 'card', choices: { move: otherTrainer.id } })
     assert.strictEqual(r.status, 201)
     const afterTrainer = activeTeam(full.user.id).find((x) => x.type === 'trainer')
-    assert.notStrictEqual(afterTrainer.id, fullTrainer.id)
+    assert.strictEqual(afterTrainer.id, otherTrainer.id, 'the trainer they picked')
     const oldRow = team(full.user.id).find((x) => x.id === fullTrainer.id)
     assert.strictEqual(oldRow.status, 'ended')
     assert.strictEqual(oldRow.reason, 'changed')
     assert.strictEqual(activeTeam(full.user.id).length, 3, 'the other two specialists are kept')
-    ok('At renewal the client can change one specialist and keep the rest')
+    ok('At renewal the client can pick a different specialist and keep the rest')
 
     // ── An upheld complaint ────────────────────────────────────────────────
     console.log('--- Complaint ---')
@@ -179,7 +228,11 @@ async function run() {
     assert.strictEqual(r.status, 409)
     assert.strictEqual(r.json.error.code, 'NO_REPLACEMENT')
     assert.strictEqual(activeTeam(full.user.id).find((x) => x.type === 'nutritionist').id, nowDietitian.id)
-    ok('With nobody else available, nothing changes (409 NO_REPLACEMENT) and the complained specialist is not re-matched')
+    r = await call('GET', '/my/care-team/options?plan=Full%20Team', full.token)
+    assert.ok(!r.json.data.fields.find((x) => x.field === 'eat').specialists.some((x) => x.id === dietitian.id), 'never offered again')
+    r = await call('POST', '/checkout', full.token, { planName: 'Full Team', method: 'card', choices: { eat: dietitian.id } })
+    assert.strictEqual(r.status, 409, 'cannot be picked again either')
+    ok('With nobody else available, nothing changes (409 NO_REPLACEMENT) and the complained specialist is never offered or accepted again')
 
     // ── Organization members ───────────────────────────────────────────────
     console.log('--- Organization members ---')

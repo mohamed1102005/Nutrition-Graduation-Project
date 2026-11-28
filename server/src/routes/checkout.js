@@ -30,18 +30,22 @@ const checkoutSchema = z.object({
   method: z.enum(['card', 'fawry', 'vodafone_cash', 'instapay'], {
     errorMap: () => ({ message: "method must be 'card', 'fawry', 'vodafone_cash', or 'instapay'" }),
   }),
-  // Renewal only: fields (move, eat, recover) where the client wants a different specialist.
-  changeFields: z.array(z.enum(['move', 'eat', 'recover'])).max(3).optional().default([]),
+  // The client's own picks, { move: 12, eat: 15 }. Fields left out get the platform's suggestion.
+  choices: z
+    .record(z.enum(['move', 'eat', 'recover']), z.coerce.number().int().positive())
+    .optional()
+    .default({}),
 })
 
 /**
  * POST /api/checkout
- * Records a mock subscription for the authenticated client, then matches their care team
- * to the plan. Clients never pick specialists: they can only ask for a change here, at renewal.
+ * Records a mock subscription for the authenticated client, then sets up their care team for
+ * the plan: the specialists they picked (`choices`), plus the platform's suggestion for the rest.
+ * This is the one place a client chooses or changes specialists (first purchase and renewal).
  */
 router.post('/', requireAuth, requireRole('client'), validate(checkoutSchema), (req, res) => {
   const clientId = req.user.id
-  const { planName, method, changeFields } = req.body
+  const { planName, method, choices } = req.body
 
   // Check if member is part of an organization
   const user = db.prepare('SELECT organization_id FROM users WHERE id = ?').get(clientId)
@@ -70,8 +74,8 @@ router.post('/', requireAuth, requireRole('client'), validate(checkoutSchema), (
   const randomChars = Math.random().toString(36).substring(2, 8).toUpperCase()
   const reference = `DEMO-${randomChars}`
 
-  // Subscription and care team are saved together: a change that cannot be made
-  // (upcoming session, nobody else available) cancels the whole purchase.
+  // Subscription and care team are saved together: a pick that cannot be honoured
+  // (unavailable specialist, upcoming session with the one being replaced) cancels the whole purchase.
   let subscription
   let careTeam
   try {
@@ -83,7 +87,7 @@ router.post('/', requireAuth, requireRole('client'), validate(checkoutSchema), (
         )
         .run(clientId, planName, priceEgp, method, reference, membershipExpiry())
       subscription = db.prepare(`SELECT * FROM subscriptions WHERE id = ?`).get(info.lastInsertRowid)
-      careTeam = assignCareTeam(clientId, { planName, changeFields })
+      careTeam = assignCareTeam(clientId, { planName, choices })
     })()
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: { code: err.code, message: err.message } })
