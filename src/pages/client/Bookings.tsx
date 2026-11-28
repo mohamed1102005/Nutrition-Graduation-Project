@@ -5,7 +5,7 @@ import { Avatar, Btn, Card, Dialog, EmptyState, Gate, PageHead, Skeleton, StateS
 import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
 
-type Status = 'Confirmed' | 'Completed' | 'Cancelled'
+type Status = 'Confirmed' | 'Completed' | 'Cancelled' | 'Missed'
 type B = {
   id: number
   sp: string
@@ -54,7 +54,7 @@ export default function MyBookings() {
           const spSvc = (spType === 'physical_therapist' ? 'recover' : spType === 'nutritionist' ? 'eat' : 'move') as any
           const ended = b.slot?.endsAt ? new Date(b.slot.endsAt).getTime() < Date.now() : false
           const status: Status =
-            b.status === 'cancelled' ? 'Cancelled' : b.status === 'completed' || (b.status === 'confirmed' && ended) ? 'Completed' : 'Confirmed'
+            b.status === 'cancelled' ? 'Cancelled' : b.status === 'no_show' ? 'Missed' : b.status === 'completed' || (b.status === 'confirmed' && ended) ? 'Completed' : 'Confirmed'
 
           return {
             id: b.id,

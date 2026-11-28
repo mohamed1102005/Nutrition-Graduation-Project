@@ -20,8 +20,6 @@ import { api, getStoredUser } from '../api'
 import WaitingForApproval from './specialist/WaitingForApproval'
 import { useLanguage } from '../context/LanguageContext'
 
-const CLIENT_IDS: Record<string, string> = { 'Sara Hassan': 'sara', 'Omar Khaled': 'omar', 'Laila Mostafa': 'laila' }
-
 function SpecialistToday() {
   const { t, lang } = useLanguage()
   const user = getStoredUser()
@@ -31,51 +29,42 @@ function SpecialistToday() {
   }
 
   const [loading, setLoading] = useState(true)
-  const [bookedSessions, setBookedSessions] = useState<any[]>([])
-
-  const defaultRows = [
-    ['Sara Hassan', 'sara', 'Knee Rehabilitation Review', '16:00', 'warn'],
-    ['Omar Khaled', 'omar', 'Lower Back Check-in & Load Test', '17:00', 'ok'],
-    ['Laila Mostafa', 'laila', 'Shoulder Protocol · Week 3 Assessment', '18:30', 'bad'],
-  ]
+  // Rows: [client name, client id, session type, time, pain status]. Only real sessions, never sample data.
+  const [rows, setRows] = useState<string[][]>([])
+  const [earnings, setEarnings] = useState<Awaited<ReturnType<typeof api.getSpecialistEarnings>> | null>(null)
 
   useEffect(() => {
     let active = true
+    const cairoDay = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(d)
+    const today = cairoDay(new Date())
+
     Promise.all([
       api.getSpecialistSchedule().catch(() => ({ slots: [] })),
       api.getSpecialistClients().catch(() => ({ clients: [] })),
-    ]).then(([schedData, clientData]) => {
+      api.getSpecialistEarnings().catch(() => null),
+    ]).then(([schedData, clientData, earn]) => {
       if (!active) return
-      const slots = schedData.slots || []
-      const clientsList = clientData.clients || []
-      const clientMap = new Map(clientsList.map((c: any) => [c.id, c]))
+      const clientMap = new Map((clientData.clients || []).map((c: any) => [c.id, c]))
 
-      const booked = slots.filter((s: any) => s.booking && s.booking.client)
-      if (booked.length > 0) {
-        const rows = booked.map((s: any) => {
-          const c = clientMap.get(s.booking.client.id)
-          const name = s.booking.client.name
-          const id = String(s.booking.client.id)
-          const session = s.booking.sessionType || 'Clinical Review'
-          const time = s.startsAt ? new Date(s.startsAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '16:00'
-          const pain = c?.latestPain ?? 3
+      // Today's upcoming sessions only (Cairo day), earliest first.
+      const todays = (schedData.slots || [])
+        .filter((s: any) => s.booking?.client && s.booking.status === 'confirmed' && s.startsAt && cairoDay(new Date(s.startsAt)) === today)
+        .sort((a: any, b: any) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime())
+
+      setRows(
+        todays.map((s: any) => {
+          const c: any = clientMap.get(s.booking.client.id)
+          const pain = c?.latestPain ?? 0
           const status = pain >= 7 ? 'bad' : pain >= 4 ? 'warn' : 'ok'
-          return [name, id, session, time, status]
+          const time = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit' }).format(new Date(s.startsAt))
+          return [s.booking.client.name, String(s.booking.client.id), s.booking.notes || s.booking.sessionType || 'Session', time, status]
         })
-        setBookedSessions(rows)
-      } else if (clientsList.length > 0) {
-        const rows = clientsList.slice(0, 3).map((c: any) => {
-          const status = (c.latestPain ?? 0) >= 7 ? 'bad' : (c.latestPain ?? 0) >= 4 ? 'warn' : 'ok'
-          return [c.name, String(c.id), (c.goal ? String(c.goal).replace(/_/g, ' ').replace(/^./, (m: string) => m.toUpperCase()) : 'Session check-in'), '16:00', status]
-        })
-        setBookedSessions(rows)
-      }
+      )
+      setEarnings(earn)
       setLoading(false)
     })
     return () => { active = false }
   }, [])
-
-  const rows = bookedSessions.length > 0 ? bookedSessions : defaultRows
 
   const st = {
     ok: [t('specialist.pain_mild', 'Mild (0–3)'), 'bg-ok-tint text-ok', CircleCheck],
@@ -94,7 +83,7 @@ function SpecialistToday() {
             {t('specialist.badge_practice', 'Specialist Practice')} · {t('specialist.sub_discipline', 'Clinical Rehabilitation & Training')}
           </p>
           <h2 className="h-display text-[20px] sm:text-[22px] text-ink leading-tight">
-            {t('specialist.header_today', "Today's Consultations")} · {lang === 'ar' ? 'الثلاثاء، 14 أكتوبر' : 'Tuesday, 14 October'}
+            {t('specialist.header_today', "Today's Consultations")} · {new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-GB', { timeZone: 'Africa/Cairo', weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())}
           </h2>
         </div>
         <div className="flex items-center gap-3">
@@ -126,7 +115,9 @@ function SpecialistToday() {
             <span className="text-[16px] font-semibold text-ink-2">{t('specialist.consultations_unit', 'consultations')}</span>
           </div>
           <p className="text-[13px] text-ink-2 mt-3">
-            {t('specialist.scheduled_desc', 'All appointments confirmed with client reminders dispatched.')}
+            {rows.length > 0
+              ? t('specialist.scheduled_desc', 'Confirmed sessions still to come today.')
+              : t('specialist.scheduled_none', 'No sessions left today.')}
           </p>
         </div>
 
@@ -148,15 +139,19 @@ function SpecialistToday() {
 
         <div className="p-6">
           <div className="flex items-center justify-between text-ink-2 text-[13px] font-semibold">
-            <span>{t('specialist.interdisciplinary_sync', 'Interdisciplinary Sync')}</span>
+            <span>{t('specialist.earnings_tile', 'Ready to be paid')}</span>
             <ShieldCheck size={16} className="text-ok" aria-hidden />
           </div>
-          <div className="flex items-baseline gap-2 mt-2">
-            <span className="num text-[44px] font-bold text-ink leading-none">100%</span>
-            <span className="text-[16px] font-semibold text-ok">{t('specialist.sync_status', 'synchronized')}</span>
-          </div>
+          {earnings && !earnings.paidByPlatform ? (
+            <p className="text-[16px] font-semibold text-ink mt-3">{t('earn.org_paid_title', 'Your organization pays you')}</p>
+          ) : (
+            <div className="flex items-baseline gap-2 mt-2">
+              <span className="num text-[44px] font-bold text-ink leading-none">{(earnings?.totals.owed ?? 0).toLocaleString('en-US')}</span>
+              <span className="text-[16px] font-semibold text-ink-2">{lang === 'ar' ? 'ج.م' : 'EGP'}</span>
+            </div>
+          )}
           <p className="text-[13px] text-ink-2 mt-3">
-            {t('specialist.sync_desc', 'Trainer load adjustments & dietitian meal swaps synchronized live.')}
+            <Link to="/app/earnings" className="font-bold text-ink underline underline-offset-4">{t('specialist.see_earnings', 'See your earnings')}</Link>
           </p>
         </div>
       </Card>
@@ -187,9 +182,16 @@ function SpecialistToday() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-6 py-10 text-center text-ink-2">
+                    {loading ? t('common.loading', 'Loading...') : t('specialist.no_sessions_today', 'No sessions left today. Open your schedule to add free times.')}
+                  </td>
+                </tr>
+              )}
               {rows.map(([n, id, s, tSession, k]) => {
                 const [lbl, cls, I] = st[k as keyof typeof st]
-                const clientHref = `/app/clients/${CLIENT_IDS[n] || id}`
+                const clientHref = `/app/clients/${id}`
                 const initials = n.split(' ').map((w: string) => w[0]).join('').slice(0, 2)
                 return (
                   <tr key={n + tSession} className="hover:bg-paper/40 transition">

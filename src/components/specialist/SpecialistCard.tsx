@@ -13,7 +13,7 @@ export function SpecialistCard({
   cta,
 }: {
   s: (typeof specialists)[number] & {
-    rating?: number
+    rating?: number | null
     reviewsCount?: number
     clientsCount?: number
   }
@@ -21,9 +21,10 @@ export function SpecialistCard({
 }) {
   const { t } = useLanguage()
   const sv = SVC[s.svc] || SVC.move
-  const rating = s.rating ?? 4.9
-  const reviewsCount = s.reviewsCount ?? 12
-  const clientsCount = s.clientsCount ?? Math.max(Math.floor((s.sessions || 100) / 12), 24)
+  // No reviews means no rating: show "New", never an invented score or head-count.
+  const rating = s.rating ?? null
+  const reviewsCount = s.reviewsCount ?? 0
+  const clientsCount = s.clientsCount ?? 0
 
   const profileUrl = s.id ? `/app/specialists/${s.id}` : '/app/specialists'
 
@@ -39,10 +40,16 @@ export function SpecialistCard({
 
           {/* 5-Star Rating & Review Count */}
           <div className="flex flex-wrap items-center gap-2 mt-2">
-            <StarRating rating={rating} size={15} showValue />
-            <span className="text-[13px] text-ink-2 font-medium">
-              ({reviewsCount} {t('specialists.reviews')})
-            </span>
+            {rating === null ? (
+              <span className="text-[13px] font-semibold text-ink-2">{t('specialists.new_badge', 'New on Rebound')}</span>
+            ) : (
+              <>
+                <StarRating rating={rating} size={15} showValue />
+                <span className="text-[13px] text-ink-2 font-medium">
+                  ({reviewsCount} {t('specialists.reviews')})
+                </span>
+              </>
+            )}
           </div>
         </div>
       </div>

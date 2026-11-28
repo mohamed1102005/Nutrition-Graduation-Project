@@ -95,8 +95,9 @@ export default function Schedule() {
   }
 
   const openCount = Object.values(cells).filter((c) => !c.booked).length
-  const bookedCount = Object.values(cells).filter((c) => c.booking && c.booking.status !== 'completed').length
-  const doneCount = Object.values(cells).filter((c) => c.booking?.status === 'completed').length
+  const isDone = (s?: string) => s === 'completed' || s === 'no_show'
+  const bookedCount = Object.values(cells).filter((c) => c.booking && !isDone(c.booking.status)).length
+  const doneCount = Object.values(cells).filter((c) => isDone(c.booking?.status)).length
 
   const booked = SVC.recover
   const cell = (d: number, m: number) => {
@@ -106,7 +107,7 @@ export default function Schedule() {
     const label = `${dayNames[d]} ${t12(m)}`
 
     if (c?.booking) {
-      const done = c.booking.status === 'completed'
+      const done = isDone(c.booking.status)
       return (
         <button onClick={() => setPick({ d, m })} className={`${base} ${done ? 'bg-sand text-ink-2' : booked.tint} border-l-4`} style={{ borderLeftColor: done ? '#9a9a9a' : booked.hex }} aria-label={`${label}: ${c.booking.client.name}`}>
           <span className="truncate">{c.booking.client.name}</span>
@@ -213,11 +214,17 @@ export default function Schedule() {
                 <p className="mt-2">{pb.client.name}</p>
                 <p className="text-ink-2">{pb.topic}</p>
                 {pb.status === 'completed' && <p className="mt-2 font-semibold">{t('schedule.completed', 'This session is completed.')}</p>}
+                {pb.status === 'no_show' && <p className="mt-2 font-semibold">{t('schedule.no_show_done', 'The client did not attend. The session is still paid to you.')}</p>}
                 <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
                   <Btn variant="secondary" onClick={() => setPick(null)}>{t('common.close', 'Close')}</Btn>
                   {pb.status === 'confirmed' && !pickStarted && (
                     <Btn variant="secondary" disabled={busy} onClick={() => run(() => api.specialistCancelBooking(pb.id), t('schedule.cancelled_msg', 'Session cancelled. The client was notified.'))}>
                       {t('schedule.cancel_session', 'Cancel session')}
+                    </Btn>
+                  )}
+                  {pb.status === 'confirmed' && pickStarted && (
+                    <Btn variant="secondary" disabled={busy} onClick={() => run(() => api.specialistNoShowBooking(pb.id), t('schedule.no_show_msg', 'Marked as a no-show. The client was told.'))}>
+                      {t('schedule.mark_no_show', 'Client did not attend')}
                     </Btn>
                   )}
                   {pb.status === 'confirmed' && pickStarted && (

@@ -7,21 +7,19 @@ import { useLanguage } from '../../context/LanguageContext'
 
 type Status = 'Active' | 'Pending' | 'Suspended'
 type Role = 'Client' | 'Specialist' | 'Admin' | 'Finance' | 'Org Admin' | 'Org_admin'
-type U = { id: number; name: string; email: string; role: Role; status: Status; joined: string; active: string }
+// org = the organization a member or org specialist belongs to (null for individuals and platform staff)
+type U = { id: number; name: string; email: string; role: Role; status: Status; joined: string; active: string; org: string | null }
 
-const seed: U[] = [
-  { id: 1, name: 'Sara Hassan', email: 'sara.hassan@demo.com', role: 'Client', status: 'Active', joined: '22 Sep 2026', active: 'Today' },
-  { id: 2, name: 'Omar Khaled', email: 'omar.khaled@demo.com', role: 'Client', status: 'Active', joined: '10 Aug 2026', active: 'Today' },
-  { id: 3, name: 'Laila Mostafa', email: 'laila.mostafa@demo.com', role: 'Client', status: 'Active', joined: '2 Sep 2026', active: 'Today' },
-  { id: 4, name: 'Youssef Nabil', email: 'youssef.nabil@demo.com', role: 'Client', status: 'Active', joined: '14 Jun 2026', active: 'Yesterday' },
-  { id: 5, name: 'Mariam Adel', email: 'mariam.adel@demo.com', role: 'Client', status: 'Suspended', joined: '3 Jul 2026', active: '9 Oct' },
-  { id: 6, name: 'Dr. Mona Fathy', email: 'mona.fathy@demo.com', role: 'Specialist', status: 'Active', joined: '5 Jan 2026', active: 'Today' },
-  { id: 7, name: 'Coach Karim Adel', email: 'karim.adel@demo.com', role: 'Specialist', status: 'Active', joined: '5 Jan 2026', active: 'Today' },
-  { id: 8, name: 'Hana Mostafa, RD', email: 'hana.mostafa@demo.com', role: 'Specialist', status: 'Active', joined: '19 Feb 2026', active: 'Yesterday' },
-  { id: 9, name: 'Dr. Yasmin Farouk', email: 'yasmin.farouk@demo.com', role: 'Specialist', status: 'Pending', joined: '12 Oct 2026', active: '12 Oct' },
-  { id: 10, name: 'Ali Tarek, RD', email: 'ali.tarek@demo.com', role: 'Specialist', status: 'Pending', joined: '11 Oct 2026', active: '11 Oct' },
-  { id: 11, name: 'Tamer Fahmy', email: 'finance@demo.com', role: 'Finance', status: 'Active', joined: '15 Oct 2026', active: 'Today' },
-]
+// "Today", "Yesterday" or a short date for an ISO timestamp.
+function relDay(iso?: string | null): string {
+  if (!iso) return '-'
+  const day = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(d)
+  const then = new Date(iso)
+  const today = day(new Date())
+  if (day(then) === today) return 'Today'
+  if (day(then) === day(new Date(Date.now() - 86400000))) return 'Yesterday'
+  return then.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
+}
 
 const st = {
   Active: [CircleCheck, 'bg-ok-tint text-[#1d6b3d]'],
@@ -57,13 +55,15 @@ function formatRole(role?: string): Role {
 
 export default function Users() {
   const { t, isRtl } = useLanguage()
-  const [rows, setRows] = useState<U[]>(seed)
+  // Only real accounts are ever shown: no sample rows while loading or when the request fails.
+  const [rows, setRows] = useState<U[]>([])
   const [q, setQ] = useState('')
   const [role, setRole] = useState('All')
   const [status, setStatus] = useState('All')
-  const [state, setState] = useState<DemoState>('loaded')
+  const [state, setState] = useState<DemoState>('loading')
   const [target, setTarget] = useState<U | null>(null)
   const [msg, setMsg] = useState('')
+  const [msgBad, setMsgBad] = useState(false)
 
   // Create User dialog state
   const [createOpen, setCreateOpen] = useState(false)
@@ -71,32 +71,36 @@ export default function Users() {
   const [newEmail, setNewEmail] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [newRole, setNewRole] = useState<'client' | 'specialist' | 'admin' | 'finance'>('finance')
+  // Only for a new specialist
+  const [newType, setNewType] = useState<'trainer' | 'nutritionist' | 'physical_therapist'>('trainer')
+  const [newCredentials, setNewCredentials] = useState('')
+  const [newRate, setNewRate] = useState('')
   const [createError, setCreateError] = useState('')
   const [creating, setCreating] = useState(false)
 
   const loadUsers = () => {
     api.getAdminUsers({
       q: q || undefined,
-      role: role !== 'All' ? role.toLowerCase() : undefined,
+      role: role !== 'All' ? role.toLowerCase().replace(' ', '_') : undefined,
       status: status !== 'All' ? status.toLowerCase() : undefined,
     })
       .then((data) => {
-        if (!data?.users) return
-        if (data.users.length > 0) {
-          const mapped: U[] = data.users.map((u: any) => ({
-            id: u.id,
-            name: u.name,
-            email: u.email,
-            role: formatRole(u.role),
-            status: cap(u.status) as Status,
-            joined: u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Recently',
-            active: u.lastActiveAt ? 'Today' : 'Yesterday',
-          }))
-          setRows(mapped)
-        }
+        const mapped: U[] = (data?.users ?? []).map((u: any) => ({
+          id: u.id,
+          name: u.name,
+          email: u.email,
+          role: formatRole(u.rawRole ?? u.role),
+          status: cap(u.rawStatus ?? u.status) as Status,
+          joined: relDay(u.joined),
+          active: relDay(u.active),
+          org: u.organizationName ?? null,
+        }))
+        setRows(mapped)
+        setState('loaded')
       })
       .catch((err) => {
         console.error('Failed to load admin users:', err)
+        setState('error')
       })
   }
 
@@ -131,6 +135,10 @@ export default function Users() {
       setCreateError(t('users.fill_all_fields', 'Please fill out all fields.'))
       return
     }
+    if (newRole === 'specialist' && (!newCredentials.trim() || !(Number(newRate) > 0))) {
+      setCreateError(t('users.specialist_fields', 'A specialist needs credentials and a session rate above 0.'))
+      return
+    }
     setCreating(true)
     try {
       const res = await api.adminCreateUser({
@@ -138,6 +146,7 @@ export default function Users() {
         email: newEmail.trim(),
         password: newPassword,
         role: newRole,
+        ...(newRole === 'specialist' ? { type: newType, credentials: newCredentials.trim(), rateEgp: Number(newRate) } : {}),
       })
       setMsg(t('users.user_created_msg', 'Account created for {name} ({role}).').replace('{name}', res.user.name).replace('{role}', roleLabel(formatRole(res.user.role))))
       setCreateOpen(false)
@@ -145,6 +154,9 @@ export default function Users() {
       setNewEmail('')
       setNewPassword('')
       setNewRole('finance')
+      setNewCredentials('')
+      setNewRate('')
+      setMsgBad(false)
       loadUsers()
     } catch (err: any) {
       setCreateError(err.message || 'Failed to create user.')
@@ -166,12 +178,18 @@ export default function Users() {
     const nextStatusLower = targetUser.status === 'Suspended' ? 'active' : 'suspended'
     const nextStatusTitle: Status = targetUser.status === 'Suspended' ? 'Active' : 'Suspended'
     try {
-      await api.updateUserStatus(targetUser.id, nextStatusLower)
+      const res = await api.updateUserStatus(targetUser.id, nextStatusLower)
       setRows((prev) => prev.map((r) => (r.id === targetUser.id ? { ...r, status: nextStatusTitle } : r)))
-      setMsg(t('users.user_status_msg', '{name} is now {status}.').replace('{name}', targetUser.name).replace('{status}', statusLabel(nextStatusTitle)))
-    } catch {
-      setRows((prev) => prev.map((r) => (r.id === targetUser.id ? { ...r, status: nextStatusTitle } : r)))
-      setMsg(t('users.user_status_msg', '{name} is now {status}.').replace('{name}', targetUser.name).replace('{status}', statusLabel(nextStatusTitle)))
+      const cancelled = (res as any)?.cancelledSessions ?? 0
+      setMsgBad(false)
+      setMsg(
+        t('users.user_status_msg', '{name} is now {status}.').replace('{name}', targetUser.name).replace('{status}', statusLabel(nextStatusTitle)) +
+          (cancelled > 0 ? ` ${t('users.sessions_cancelled', '{n} upcoming session(s) were cancelled and refunded.').replace('{n}', String(cancelled))}` : '')
+      )
+    } catch (err: any) {
+      // The server said no (for example: you cannot suspend yourself). Show that, do not pretend it worked.
+      setMsgBad(true)
+      setMsg(err?.message || t('users.status_failed', 'Could not change this account.'))
     } finally {
       setTarget(null)
     }
@@ -196,7 +214,7 @@ export default function Users() {
           </Btn>
         }
       />
-      {msg && <p role="status" className="mb-4 rounded-xl bg-sand font-semibold px-4 py-3">{msg}</p>}
+      {msg && <p role="status" className={`mb-4 rounded-xl font-semibold px-4 py-3 ${msgBad ? 'bg-bad-tint text-bad' : 'bg-sand'}`}>{msg}</p>}
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <div className="relative flex-1 min-w-[220px] max-w-sm">
           <Search size={18} className={`absolute top-1/2 -translate-y-1/2 text-ink-2 ${isRtl ? 'right-4' : 'left-4'}`} aria-hidden />
@@ -235,7 +253,6 @@ export default function Users() {
             options={[
               { val: 'All', label: t('users.filter_all', 'All') },
               { val: 'Active', label: t('users.status_active', 'Active') },
-              { val: 'Pending', label: t('users.status_pending', 'Pending') },
               { val: 'Suspended', label: t('users.status_suspended', 'Suspended') },
             ]}
             value={status}
@@ -245,8 +262,8 @@ export default function Users() {
       </div>
 
       <Gate
-        state={state}
-        retry={() => setState('loaded')}
+        state={state === 'loaded' && rows.length === 0 ? 'empty' : state}
+        retry={() => { setState('loading'); loadUsers() }}
         skeleton={<TableSkeleton rows={7} />}
         empty={<Card><EmptyState title={t('users.empty_title', 'No users yet')} text={t('users.empty_desc', 'Accounts appear here as people sign up.')} /></Card>}
       >
@@ -277,7 +294,10 @@ export default function Users() {
                   {list.map((u) => (
                     <tr key={u.id} className="border-b border-line last:border-0">
                       <td className="px-5 py-3"><div className="flex items-center gap-3"><Avatar initials={u.name.replace(/^(Dr\.|Coach) /, '').split(' ').map((x) => x[0]).slice(0, 2).join('')} svc={svcOf[u.role]} size={40} /><div><p className="font-bold leading-5">{u.name}</p><p className="text-[13px] text-ink-2">{u.email}</p></div></div></td>
-                      <td className="px-5 py-3 text-[15px]">{roleLabel(u.role)}</td>
+                      <td className="px-5 py-3 text-[15px]">
+                        {roleLabel(u.role)}
+                        {u.org && <span className="block text-[12px] text-ink-2">{u.org}</span>}
+                      </td>
                       <td className="px-5 py-3"><StatusPill s={u.status} label={statusLabel(u.status)} /></td>
                       <td className="px-5 py-3 text-[15px] whitespace-nowrap">{u.joined === 'Recently' ? t('users.recently', 'Recently') : u.joined}</td>
                       <td className="px-5 py-3 text-[15px] whitespace-nowrap">{u.active === 'Today' ? t('common.today', 'Today') : u.active === 'Yesterday' ? t('common.yesterday', 'Yesterday') : u.active}</td>
@@ -296,7 +316,7 @@ export default function Users() {
                       <div className="min-w-0"><p className="font-bold">{u.name}</p><p className="text-[13px] text-ink-2 truncate">{u.email}</p></div>
                     </div>
                     <div className="flex flex-wrap items-center gap-3 mt-3">
-                      <span className="text-[14px] font-semibold">{roleLabel(u.role)}</span>
+                      <span className="text-[14px] font-semibold">{roleLabel(u.role)}{u.org ? ` · ${u.org}` : ''}</span>
                       <StatusPill s={u.status} label={statusLabel(u.status)} />
                       <span className="text-[13px] text-ink-2">
                         {t('users.col_last_active', 'Last active')}: {u.active === 'Today' ? t('common.today', 'Today') : u.active === 'Yesterday' ? t('common.yesterday', 'Yesterday') : u.active}
@@ -363,11 +383,11 @@ export default function Users() {
               placeholder={t('users.placeholder_email', 'e.g. finance@rebound.eg')}
             />
           </Field>
-          <Field label={t('users.password', 'Password')} helper={t('users.min_password', 'Minimum 6 characters')}>
+          <Field label={t('users.password', 'Password')} helper={t('users.min_password', 'Minimum 8 characters')}>
             <input
               type="password"
               required
-              minLength={6}
+              minLength={8}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               className={inputCls}
@@ -386,6 +406,23 @@ export default function Users() {
               <option value="admin">{t('users.role_opt_admin', 'Admin (Full System Access)')}</option>
             </select>
           </Field>
+          {newRole === 'specialist' && (
+            <>
+              <Field label={t('users.specialist_type', 'Specialist type')}>
+                <select value={newType} onChange={(e) => setNewType(e.target.value as any)} className={inputCls}>
+                  <option value="trainer">{t('users.type_trainer', 'Personal trainer (Move)')}</option>
+                  <option value="nutritionist">{t('users.type_nutritionist', 'Dietitian (Eat)')}</option>
+                  <option value="physical_therapist">{t('users.type_pt', 'Physical therapist (Recover)')}</option>
+                </select>
+              </Field>
+              <Field label={t('users.credentials', 'Credentials')}>
+                <input type="text" value={newCredentials} onChange={(e) => setNewCredentials(e.target.value)} className={inputCls} />
+              </Field>
+              <Field label={t('users.session_rate', 'Session rate (EGP)')} helper={t('users.session_rate_help', 'Clients pay this per session. It must be above 0.')}>
+                <input type="number" min={1} value={newRate} onChange={(e) => setNewRate(e.target.value)} className={inputCls} />
+              </Field>
+            </>
+          )}
           <div className="flex flex-col-reverse sm:flex-row gap-3 pt-2 sm:justify-end">
             <Btn variant="secondary" type="button" onClick={() => setCreateOpen(false)}>
               {t('common.cancel', 'Cancel')}

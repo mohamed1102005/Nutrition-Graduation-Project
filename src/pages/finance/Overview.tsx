@@ -213,6 +213,16 @@ export default function FinanceOverview() {
                   <div className="h-full bg-move rounded-full" style={{ width: `${streams?.sessions?.percentage ?? 0}%` }} />
                 </div>
               </div>
+
+              <div>
+                <div className="flex justify-between text-[14px] font-semibold mb-1">
+                  <span>{t('finance.org_invoices', 'Organization seat invoices')}</span>
+                  <span>{(streams?.organizations?.amount ?? 0).toLocaleString('en-US')} EGP ({streams?.organizations?.percentage ?? 0}%)</span>
+                </div>
+                <div className="w-full h-3 bg-paper rounded-full overflow-hidden border border-line">
+                  <div className="h-full bg-recover rounded-full" style={{ width: `${streams?.organizations?.percentage ?? 0}%` }} />
+                </div>
+              </div>
             </div>
 
             <div className="mt-6 pt-4 border-t border-line flex justify-between items-center text-[13px] text-ink-2">
@@ -293,7 +303,10 @@ export default function FinanceOverview() {
                       </span>
                     </td>
                     <td className="py-3 text-right font-bold text-ink">
-                      +{(tx.amount_egp ?? 0).toLocaleString('en-US')} EGP
+                      <span className={tx.status === 'refunded' ? 'text-ink-2 line-through' : ''}>
+                        {tx.status === 'refunded' ? '' : '+'}{(tx.amount_egp ?? 0).toLocaleString('en-US')} EGP
+                      </span>
+                      {tx.status === 'refunded' && <span className="block text-[11px] font-semibold text-warn">{t('finance.refunded', 'Refunded')}</span>}
                     </td>
                   </tr>
                 ))}

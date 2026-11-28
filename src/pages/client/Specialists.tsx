@@ -133,9 +133,10 @@ export function SpecialistsList() {
           langs: Array.isArray(s.languages) ? s.languages.join(', ') : s.languages,
           years: s.yearsExperience || s.years_experience || 0,
           rate: s.rateEgp || s.rate_egp || 400,
-          rating: s.rating ?? 4.9,
+          // No reviews yet: no rating. The card shows "New" instead of an invented score.
+          rating: s.rating ?? null,
           reviewsCount: s.reviewsCount ?? 0,
-          clientsCount: s.clientsCount ?? 24,
+          clientsCount: s.clientsCount ?? 0,
           nextSlot: formatNextSlot(s.nextAvailable),
         }))
         setList(mapped)
@@ -277,10 +278,16 @@ export function SpecialistsList() {
 
                         {/* 5-Star Rating & Reviews Count */}
                         <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                          <StarRating rating={s.rating} size={15} showValue />
-                          <span className="text-[13px] text-ink-2 font-medium">
-                            ({s.reviewsCount} {t('specialists.reviews')})
-                          </span>
+                          {s.rating === null || s.rating === undefined ? (
+                            <span className="text-[13px] font-semibold text-ink-2">{t('specialists.new_badge', 'New on Rebound')}</span>
+                          ) : (
+                            <>
+                              <StarRating rating={s.rating} size={15} showValue />
+                              <span className="text-[13px] text-ink-2 font-medium">
+                                ({s.reviewsCount} {t('specialists.reviews')})
+                              </span>
+                            </>
+                          )}
                         </div>
 
                         <p className="text-ink-2 text-[15px] mt-1.5 line-clamp-2">{s.cred}</p>
@@ -348,7 +355,7 @@ export function SpecialistProfile() {
   // Reviews state
   const [reviewsData, setReviewsData] = useState<{
     summary: {
-      averageRating: number
+      averageRating: number | null
       totalReviews: number
       breakdown: Record<string, number>
       clientsCount: number
@@ -368,10 +375,10 @@ export function SpecialistProfile() {
     }
   }>({
     summary: {
-      averageRating: 4.9,
+      averageRating: null,
       totalReviews: 0,
       breakdown: { '5': 0, '4': 0, '3': 0, '2': 0, '1': 0 },
-      clientsCount: 24,
+      clientsCount: 0,
     },
     reviews: [],
     eligibility: { canReview: false, alreadyReviewed: false, reason: null },
@@ -581,10 +588,16 @@ export function SpecialistProfile() {
                   className="flex items-center gap-2 cursor-pointer bg-white/70 hover:bg-white px-3 py-1.5 rounded-full transition"
                   onClick={() => setTab('reviews')}
                 >
-                  <StarRating rating={summary.averageRating} size={16} showValue />
-                  <span className="text-[13px] font-semibold text-ink-2">
-                    ({totalReviewsCount} {t('specialists.reviews')})
-                  </span>
+                  {summary.averageRating === null ? (
+                    <span className="text-[13px] font-semibold text-ink-2">{t('specialists.new_badge', 'New on Rebound')}</span>
+                  ) : (
+                    <>
+                      <StarRating rating={summary.averageRating} size={16} showValue />
+                      <span className="text-[13px] font-semibold text-ink-2">
+                        ({totalReviewsCount} {t('specialists.reviews')})
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 bg-white/70 px-3 py-1.5 rounded-full">
@@ -653,10 +666,10 @@ export function SpecialistProfile() {
                         {t('reviews.overall_rating')}
                       </p>
                       <p className="num text-[56px] leading-tight font-extrabold text-ink mt-2">
-                        {summary.averageRating.toFixed(1)}
+                        {summary.averageRating === null ? '-' : summary.averageRating.toFixed(1)}
                       </p>
                       <div className="flex justify-center mt-2">
-                        <StarRating rating={summary.averageRating} size={22} />
+                        <StarRating rating={summary.averageRating ?? 0} size={22} />
                       </div>
                       <p className="text-[13px] text-ink-2 mt-2">
                         {t('reviews.based_on')}{' '}

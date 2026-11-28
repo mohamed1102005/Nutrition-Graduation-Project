@@ -55,7 +55,10 @@ const Session = load(() => import('./pages/client/Session'))
 const Clients = load(() => import('./pages/specialist/Clients'))
 const ClientDetail = load(() => import('./pages/specialist/ClientDetail'))
 const Schedule = load(() => import('./pages/specialist/Schedule'))
+const Earnings = load(() => import('./pages/specialist/Earnings'))
 const Overview = load(() => import('./pages/admin/Overview'))
+const AdminOrgs = load(() => import('./pages/admin/Orgs'))
+const AdminOrgDetail = load(() => import('./pages/admin/OrgDetail'))
 const Users = load(() => import('./pages/admin/Users'))
 const Approvals = load(() => import('./pages/admin/Approvals'))
 const AdminSupport = load(() => import('./pages/admin/Support'))
@@ -66,9 +69,11 @@ const FinanceSubscriptions = load(() => import('./pages/finance/Subscriptions'))
 const OrgDashboard = load(() => import('./pages/org/Dashboard'))
 const OrgMembers = load(() => import('./pages/org/Members'))
 const OrgSpecialists = load(() => import('./pages/org/Specialists'))
+const OrgBilling = load(() => import('./pages/org/Billing'))
 
 const NotFound = () => <NotFoundState full />
-const only = (role: 'Client' | 'Specialist' | 'Admin' | 'Finance' | 'OrgAdmin', C: ComponentType<any>) => () => <RoleOnly role={role}><C /></RoleOnly>
+type RoleName = 'Client' | 'Specialist' | 'Admin' | 'Finance' | 'OrgAdmin'
+const only = (role: RoleName | RoleName[], C: ComponentType<any>) => () => <RoleOnly role={role}><C /></RoleOnly>
 
 export function RouteErrorBoundary() {
   const error = useRouteError()
@@ -144,19 +149,24 @@ export const router = createBrowserRouter([
       { path: 'clients', Component: only('Specialist', Clients) },
       { path: 'clients/:id', Component: only('Specialist', ClientDetail) },
       { path: 'schedule', Component: only('Specialist', Schedule) },
+      { path: 'earnings', Component: only('Specialist', Earnings) },
       { path: 'overview', Component: only('Admin', Overview) },
+      { path: 'orgs', Component: only('Admin', AdminOrgs) },
+      { path: 'orgs/:id', Component: only('Admin', AdminOrgDetail) },
       { path: 'users', Component: only('Admin', Users) },
       { path: 'approvals', Component: only('Admin', Approvals) },
       { path: 'admin/support', Component: only('Admin', AdminSupport) },
       { path: 'support', Component: only('Admin', AdminSupport) },
-      { path: 'finance/overview', Component: only('Finance', FinanceOverview) },
-      { path: 'finance/transactions', Component: only('Finance', FinanceTransactions) },
-      { path: 'finance/payouts', Component: only('Finance', FinancePayouts) },
-      { path: 'finance/subscriptions', Component: only('Finance', FinanceSubscriptions) },
+      // The finance pages are shared: finance officers run them, platform admins can see them too.
+      { path: 'finance/overview', Component: only(['Finance', 'Admin'], FinanceOverview) },
+      { path: 'finance/transactions', Component: only(['Finance', 'Admin'], FinanceTransactions) },
+      { path: 'finance/payouts', Component: only(['Finance', 'Admin'], FinancePayouts) },
+      { path: 'finance/subscriptions', Component: only(['Finance', 'Admin'], FinanceSubscriptions) },
       // Org admin portal routes
       { path: 'org', Component: only('OrgAdmin', OrgDashboard) },
       { path: 'org/members', Component: only('OrgAdmin', OrgMembers) },
       { path: 'org/specialists', Component: only('OrgAdmin', OrgSpecialists) },
+      { path: 'org/billing', Component: only('OrgAdmin', OrgBilling) },
     ],
   },
   {

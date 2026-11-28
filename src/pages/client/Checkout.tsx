@@ -86,7 +86,8 @@ export default function Checkout() {
     e.preventDefault()
     const v: Record<string, string> = {}
 
-    if (!isSponsored && !o.resched) {
+    // Nothing to pay (a prepaid package session): no card details are needed.
+    if (!isSponsored && !o.resched && total > 0) {
       if (m === 'Card') {
         if (f.name.trim().length < 2) v.name = 'Cardholder name is required.'
         if (f.num.replace(/\s/g, '').length !== 16) v.num = 'Enter a valid 16-digit card number.'
@@ -131,6 +132,8 @@ export default function Checkout() {
             slotId: o.slotId,
             packageId: o.packageId,
             sessionType: o.type,
+            // Sponsored members pay nothing, so no method is recorded for them.
+            paymentMethod: isSponsored ? undefined : methodMap[m] || 'card',
             notes: '',
           })
           ref = `RB-${res?.booking?.id}`

@@ -62,6 +62,21 @@ export default function OrgDashboard() {
     loadData()
   }, [])
 
+  const [rotating, setRotating] = useState(false)
+  // Replace a leaked invite code. Existing members keep their seats; the old code stops working.
+  const rotateInviteCode = async () => {
+    if (!window.confirm(t('org.rotate_confirm', 'Create a new invite code? The old code will stop working straight away. Current members are not affected.'))) return
+    setRotating(true)
+    try {
+      const res = await api.rotateOrgInviteCode()
+      setInfo((prev: any) => ({ ...prev, inviteCode: res.inviteCode }))
+    } catch (err: any) {
+      setError(err?.message || t('org.rotate_failed', 'Could not create a new invite code.'))
+    } finally {
+      setRotating(false)
+    }
+  }
+
   const copyInviteCode = async () => {
     if (!info?.inviteCode) return
     try {
@@ -173,6 +188,15 @@ export default function OrgDashboard() {
                 <Copy size={14} aria-hidden /> {t('org.copy', 'Copy')}
               </>
             )}
+          </Btn>
+          <Btn
+            variant="secondary"
+            onClick={rotateInviteCode}
+            disabled={rotating}
+            className="text-xs min-h-9 px-3 gap-1.5 shrink-0"
+            aria-label={t('org.rotate_aria', 'Create a new invite code')}
+          >
+            <RefreshCw size={14} aria-hidden /> {t('org.rotate', 'New code')}
           </Btn>
         </div>
       </div>

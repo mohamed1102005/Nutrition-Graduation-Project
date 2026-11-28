@@ -34,7 +34,8 @@ const cairo = (iso: string) => {
   }
 }
 
-type PackageOption = { id: string; packageId?: number; name: string; n: number; price: number; note: string }
+// `credit` = sessions already paid for in an earlier purchase of this package (nothing to pay now).
+type PackageOption = { id: string; packageId?: number; name: string; n: number; price: number; note: string; credit?: number }
 
 export default function Booking() {
   const { t } = useLanguage()
@@ -43,6 +44,7 @@ export default function Booking() {
   const [sp] = useSearchParams()
   const [spData, setSpData] = useState<any>(null)
   const [serverSlots, setServerSlots] = useState<any[]>([])
+  const [credits, setCredits] = useState<{ packageId: number; sessionsLeft: number }[]>([])
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
 
@@ -58,9 +60,15 @@ export default function Booking() {
 
   useEffect(() => {
     if (!id) return
-    Promise.all([api.getSpecialist(id), api.getSpecialistSlots(id)])
-      .then(([sRes, slotsRes]) => {
+    Promise.all([
+      api.getSpecialist(id),
+      api.getSpecialistSlots(id),
+      // Prepaid package sessions: a missing answer just means "no credits", never a failed page.
+      api.getPackageCredits(id).catch(() => ({ credits: [] as { packageId: number; sessionsLeft: number }[] })),
+    ])
+      .then(([sRes, slotsRes, creditRes]) => {
         setSpData(sRes.specialist)
+        setCredits(creditRes.credits || [])
         const slots = slotsRes.slots || []
         setServerSlots(slots)
         // ?slotId= comes from the "next available" chips on the profile page.
@@ -111,18 +119,26 @@ export default function Booking() {
   // "Single session" is always offered; the rest are the specialist's real packages.
   const options: PackageOption[] = [
     { id: 'single', name: 'Single session', n: 1, price: rate, note: 'One 30 minute session. Good for a first chat or a one-off question.' },
-    ...((spData.packages || []) as any[]).filter((p) => p.sessionsCount > 1).map((p) => ({
-      id: String(p.id),
-      packageId: p.id as number,
-      name: p.name as string,
-      n: p.sessionsCount as number,
-      price: p.priceEgp as number,
-      note: (p.description as string) || `${p.sessionsCount} sessions with ${s.name}.`,
-    })),
+    ...((spData.packages || []) as any[]).filter((p) => p.sessionsCount > 1).map((p) => {
+      const left = credits.find((c) => c.packageId === p.id)?.sessionsLeft ?? 0
+      return {
+        id: String(p.id),
+        packageId: p.id as number,
+        name: p.name as string,
+        n: p.sessionsCount as number,
+        price: p.priceEgp as number,
+        credit: left,
+        note:
+          left > 0
+            ? t('booking.credit_left', 'You already paid for this package. {n} sessions left: nothing to pay today.').replace('{n}', String(left))
+            : (p.description as string) || `${p.sessionsCount} sessions with ${s.name}.`,
+      }
+    }),
   ]
   const pk = options.find((p) => p.id === pkg) ?? options[0]
   // The server only discounts chat for single sessions, so the total shown must follow the same rule.
-  const total = !pk.packageId && type !== 'Video call' ? Math.round(pk.price * CHAT_DISCOUNT) : pk.price
+  // A package you already paid for costs nothing more.
+  const total = pk.credit ? 0 : !pk.packageId && type !== 'Video call' ? Math.round(pk.price * CHAT_DISCOUNT) : pk.price
 
   const day = days.find((d) => d.key === dayKey)
   const chosen = serverSlots.find((x) => x.id === slotId)
@@ -187,8 +203,14 @@ export default function Booking() {
                       <span className="text-[15px] text-ink-2 block">{p.note}</span>
                     </span>
                     <span className="text-right shrink-0">
-                      <span className="num text-[22px] block">{p.price.toLocaleString('en-US')}</span>
-                      <span className="text-[13px] text-ink-2">EGP</span>
+                      {p.credit ? (
+                        <span className="text-[14px] font-bold text-ok">{t('booking.prepaid', 'Prepaid')}</span>
+                      ) : (
+                        <>
+                          <span className="num text-[22px] block">{p.price.toLocaleString('en-US')}</span>
+                          <span className="text-[13px] text-ink-2">EGP</span>
+                        </>
+                      )}
                     </span>
                   </button>
                 ))}

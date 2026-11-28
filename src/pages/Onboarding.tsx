@@ -30,11 +30,13 @@ const areaMap: Record<string, string> = {
   'Ankle or foot': 'ankle_foot',
 }
 
+// The dropdown options and what the API stores. Every option must be listed, otherwise it is
+// silently saved as 'weeks'.
 const durationMap: Record<string, string> = {
   'Less than 2 weeks': 'days',
   '2 to 6 weeks': 'weeks',
-  '6 to 12 weeks': 'weeks',
-  'Over 3 months': 'months',
+  '2 to 6 months': 'months',
+  'More than 6 months': 'years',
 }
 
 const dietMap: Record<string, string> = {
@@ -122,13 +124,15 @@ export default function Onboarding() {
   const { t } = useLanguage()
   const [step, setStep] = useState(0)
   const [saved, setSaved] = useState(false)
-  const [goals, setGoals] = useState<string[]>(['Recover from injury'])
-  const [days, setDays] = useState('3')
-  const [about, setAbout] = useState({ age: '24', height: '172', weight: '74', act: 'Lightly active' })
+  // Nothing is pre-filled: whatever lands in the profile is what the client actually answered.
+  const [goals, setGoals] = useState<string[]>([])
+  const [days, setDays] = useState('')
+  const [about, setAbout] = useState({ age: '', height: '', weight: '', act: '' })
   const [err, setErr] = useState<Record<string, string>>({})
-  const [sel, setSel] = useState<string[]>(['Knee'])
-  const [pain, setPain] = useState<Record<string, Pain>>({ Knee: { level: 4, time: '2 to 6 weeks', doctor: 'No' } })
-  const [food, setFood] = useState({ diet: 'No preference', allergies: [] as string[], meals: '3', dislikes: 'Okra, liver' })
+  const [sel, setSel] = useState<string[]>([])
+  const [pain, setPain] = useState<Record<string, Pain>>({})
+  const [food, setFood] = useState({ diet: '', allergies: [] as string[], meals: '', dislikes: '' })
+  const [busy, setBusy] = useState(false)
 
   const titles = [
     t('onboarding.step_goals', 'Goals'),
@@ -156,49 +160,54 @@ export default function Onboarding() {
       return
     }
 
+    // Pick up where the client left off. The API answers in camelCase.
+    const nameOf = (map: Record<string, string>, value?: string | null) =>
+      Object.entries(map).find(([, v]) => v === value)?.[0]
+
     api.getProfile().then((res) => {
-      if (res?.profile) {
-        const p = res.profile
-        if (p.goal) {
-          const revGoal = Object.entries(goalMap).find(([_, v]) => v === p.goal)?.[0]
-          if (revGoal) setGoals([revGoal])
-        }
-        if (p.days_per_week) setDays(String(p.days_per_week))
-        setAbout((prev) => ({
-          ...prev,
-          age: p.age ? String(p.age) : prev.age,
-          height: p.height_cm ? String(p.height_cm) : prev.height,
-          weight: p.weight_kg ? String(p.weight_kg) : prev.weight,
-          act: Object.entries(actMap).find(([_, v]) => v === p.activity_level)?.[0] || prev.act,
-        }))
-        if (p.diet_style) {
-          const revDiet = Object.entries(dietMap).find(([_, v]) => v === p.diet_style)?.[0]
-          if (revDiet) setFood((f) => ({ ...f, diet: revDiet }))
-        }
-        if (p.meals_per_day) setFood((f) => ({ ...f, meals: String(p.meals_per_day) }))
-        if (p.disliked_foods) setFood((f) => ({ ...f, dislikes: p.disliked_foods }))
-        if (p.allergies) {
-          const list = p.allergies.split(',').map((s: string) => s.trim()).filter(Boolean)
-          setFood((f) => ({ ...f, allergies: list }))
-        }
-      }
-      if (res?.injuries && res.injuries.length > 0) {
-        const mappedAreas = res.injuries.map((inj: any) => {
-          const areaName = Object.entries(areaMap).find(([_, v]) => v === inj.body_area)?.[0] || 'Knee'
-          return areaName
-        })
-        setSel(mappedAreas)
+      const p = res?.profile
+      const injuries: any[] = res?.injuries ?? []
+      if (!p) return
+
+      const goalNames = [p.goal, ...(p.secondaryGoals ?? [])].map((g: string) => nameOf(goalMap, g)).filter(Boolean) as string[]
+      if (goalNames.length) setGoals(goalNames)
+      if (p.daysPerWeek) setDays(String(p.daysPerWeek))
+      setAbout({
+        age: p.age ? String(p.age) : '',
+        height: p.heightCm ? String(p.heightCm) : '',
+        weight: p.weightKg ? String(p.weightKg) : '',
+        act: nameOf(actMap, p.activityLevel) ?? '',
+      })
+      setFood({
+        diet: nameOf(dietMap, p.dietStyle) ?? '',
+        allergies: Array.isArray(p.allergies) ? p.allergies : [],
+        meals: p.mealsPerDay ? String(p.mealsPerDay) : '',
+        dislikes: Array.isArray(p.dislikedFoods) ? p.dislikedFoods.join(', ') : '',
+      })
+
+      const durationName: Record<string, string> = Object.fromEntries(Object.entries(durationMap).map(([label, v]) => [v, label]))
+      if (injuries.length > 0) {
         const painObj: Record<string, Pain> = {}
-        res.injuries.forEach((inj: any) => {
-          const areaName = Object.entries(areaMap).find(([_, v]) => v === inj.body_area)?.[0] || 'Knee'
-          painObj[areaName] = {
-            level: inj.pain_level,
-            time: inj.duration === 'days' ? 'Less than 2 weeks' : '2 to 6 weeks',
-            doctor: inj.doctor_seen ? 'Yes' : 'No',
+        injuries.forEach((inj) => {
+          const area = nameOf(areaMap, inj.bodyArea)
+          if (!area) return
+          painObj[area] = {
+            level: inj.painLevel,
+            time: durationName[inj.duration] ?? '2 to 6 weeks',
+            doctor: inj.doctorSeen ? 'Yes' : 'No',
           }
         })
+        setSel(Object.keys(painObj))
         setPain(painObj)
       }
+
+      // Resume at the first step that is not saved yet.
+      const goalsDone = Boolean(p.goal && p.daysPerWeek)
+      const aboutDone = Boolean(p.age && p.heightCm && p.weightKg && p.activityLevel)
+      const foodDone = Boolean(p.dietStyle && p.mealsPerDay)
+      const painDone = injuries.length > 0 || foodDone
+      if (injuries.length === 0 && painDone) setSel(['Nothing hurts'])
+      setStep(!goalsDone ? 0 : !aboutDone ? 1 : !painDone ? 2 : !foodDone ? 3 : 4)
     }).catch(() => {})
   }, [nav])
 
@@ -211,65 +220,104 @@ export default function Onboarding() {
     if (!pain[a]) setPain({ ...pain, [a]: { level: 3, time: 'Less than 2 weeks', doctor: 'No' } })
   }
 
-  const saveCurrentStep = async (s = step) => {
+  // What is wrong with a step's answers right now (empty object = fine to save).
+  const validateStep = (s: number) => {
+    const e: Record<string, string> = {}
+    if (s === 0) {
+      if (goals.length === 0) e.goals = t('onboarding.choose_goal_err', 'Choose at least one goal.')
+      if (!days) e.days = t('onboarding.days_err', 'Choose how many days a week you can train.')
+    }
+    if (s === 1) {
+      const a = +about.age, h = +about.height, w = +about.weight
+      if (!(a >= 16 && a <= 80)) e.age = t('onboarding.age_err', 'Enter an age between 16 and 80.')
+      if (!(h >= 120 && h <= 220)) e.height = t('onboarding.height_err', 'Enter your height in cm, between 120 and 220.')
+      if (!(w >= 35 && w <= 250)) e.weight = t('onboarding.weight_err', 'Enter your weight in kg, between 35 and 250.')
+      if (!about.act) e.act = t('onboarding.activity_err', 'Choose how active you are now.')
+    }
+    if (s === 2 && sel.length === 0) e.pain = t('onboarding.pain_err', 'Choose an area, or tap "Nothing hurts".')
+    if (s === 3) {
+      if (!food.diet) e.diet = t('onboarding.diet_err', 'Choose how you eat.')
+      if (!food.meals) e.meals = t('onboarding.meals_err', 'Choose how many meals a day.')
+    }
+    return e
+  }
+
+  // Saves one step. Returns an error message, or null when it was saved. Nothing is swallowed:
+  // moving on after a failed save is how answers used to get lost without anyone noticing.
+  const saveCurrentStep = async (s = step): Promise<string | null> => {
     try {
       if (s === 0) {
-        await api.updateProfile({
-          goal: goalMap[goals[0]] || 'stay_healthy',
-          daysPerWeek: Number(days),
-        })
+        await api.updateProfile({ goals: goals.map((g) => goalMap[g]), daysPerWeek: Number(days) })
       } else if (s === 1) {
         await api.updateProfile({
           age: Number(about.age),
           heightCm: Number(about.height),
           weightKg: Number(about.weight),
-          activityLevel: actMap[about.act] || 'light',
+          activityLevel: actMap[about.act],
         })
       } else if (s === 2) {
         const painAreas = sel.filter((x) => x !== 'Nothing hurts')
         const injuriesPayload = painAreas.map((area) => {
-          const p = pain[area] || { level: 3, time: '2 to 6 weeks', doctor: 'No' }
+          const p = pain[area] ?? { level: 3, time: 'Less than 2 weeks', doctor: 'No' }
           return {
-            bodyArea: areaMap[area] || 'knee',
+            bodyArea: areaMap[area],
             painLevel: Number(p.level),
-            duration: durationMap[p.time] || 'weeks',
+            duration: durationMap[p.time],
             doctorSeen: p.doctor === 'Yes',
           }
         })
         await api.updateProfile({ injuries: injuriesPayload })
       } else if (s === 3) {
         await api.updateProfile({
-          dietStyle: dietMap[food.diet] || 'no_preference',
+          dietStyle: dietMap[food.diet],
           allergies: food.allergies,
           mealsPerDay: Number(food.meals),
-          dislikedFoods: food.dislikes ? food.dislikes.split(',').map((x) => x.trim()).filter(Boolean) : [],
+          dislikedFoods: food.dislikes.split(',').map((x) => x.trim()).filter(Boolean),
         })
       }
-    } catch (saveErr) {
+      return null
+    } catch (saveErr: any) {
       console.error('Error saving onboarding step:', saveErr)
+      return saveErr?.message || t('onboarding.save_failed', 'We could not save your answers. Check your connection and try again.')
     }
   }
 
   const next = async () => {
-    const e: Record<string, string> = {}
-    if (step === 0 && goals.length === 0) e.goals = t('onboarding.choose_goal_err', 'Choose at least one goal.')
-    if (step === 1) {
-      const a = +about.age, h = +about.height, w = +about.weight
-      if (!(a >= 16 && a <= 80)) e.age = t('onboarding.age_err', 'Enter an age between 16 and 80.')
-      if (!(h >= 120 && h <= 220)) e.height = t('onboarding.height_err', 'Enter your height in cm, between 120 and 220.')
-      if (!(w >= 35 && w <= 250)) e.weight = t('onboarding.weight_err', 'Enter your weight in kg, between 35 and 250.')
-    }
-    if (step === 2 && sel.length === 0) e.pain = t('onboarding.pain_err', 'Choose an area, or tap "Nothing hurts".')
+    const e = validateStep(step)
     setErr(e)
-    if (Object.keys(e).length === 0) {
-      await saveCurrentStep(step)
-      setStep(step + 1)
-    }
+    if (Object.keys(e).length > 0) return
+    setBusy(true)
+    const failed = await saveCurrentStep(step)
+    setBusy(false)
+    if (failed) return setErr({ general: failed })
+    setStep(step + 1)
   }
 
   const handleSaveLater = async () => {
-    await saveCurrentStep(step)
+    // Save this step only if it is complete; earlier steps were already saved when the client moved on.
+    if (Object.keys(validateStep(step)).length === 0 && step < 4) {
+      setBusy(true)
+      const failed = await saveCurrentStep(step)
+      setBusy(false)
+      if (failed) return setErr({ general: failed })
+    }
+    setErr({})
     setSaved(true)
+  }
+
+  const finish = async () => {
+    setBusy(true)
+    try {
+      await api.completeOnboarding()
+    } catch (completionErr: any) {
+      setBusy(false)
+      // The server names what is missing; send the client back to fix it instead of hiding it.
+      return setErr({ general: completionErr?.message || t('onboarding.finish_failed', 'We could not finish setting up your profile. Please try again.') })
+    }
+    setBusy(false)
+    // Organization members cannot browse the marketplace: their specialists come from the organization.
+    const user = getStoredUser()
+    nav(user?.organizationId ? '/app/my-specialists' : '/app/specialists')
   }
 
   const painAreas = sel.filter((s) => s !== 'Nothing hurts')
@@ -312,6 +360,12 @@ export default function Onboarding() {
         </div>
       )}
       <main className="mx-auto max-w-[760px] px-5 py-10 pb-40">
+        {err.general && (
+          <div role="alert" className="mb-6 rounded-xl bg-bad-tint border border-bad/30 p-4 flex gap-3 items-start">
+            <OctagonAlert className="text-bad shrink-0 mt-0.5" size={20} aria-hidden />
+            <p className="font-semibold text-[#a02a2a]">{err.general}</p>
+          </div>
+        )}
         {!done && (
           <div className="mb-10">
             <div className="flex justify-between font-semibold text-[15px]">
@@ -362,6 +416,7 @@ export default function Onboarding() {
             <div className="mt-8">
               <p className="text-[14px] font-semibold mb-2">{t('onboarding.days_title', 'Days per week you can train')}</p>
               <Segment label="Days per week" options={['1', '2', '3', '4', '5', '6']} value={days} onChange={setDays} />
+              {err.days && <p className="text-[#a02a2a] font-semibold text-[14px] mt-2">{err.days}</p>}
               <p className="text-[14px] text-ink-2 mt-2">{t('onboarding.days_steady', 'Be honest. Three steady days beat five you skip.')}</p>
             </div>
           </Section>
@@ -401,6 +456,7 @@ export default function Onboarding() {
                   </label>
                 ))}
               </div>
+              {err.act && <p className="text-[#a02a2a] font-semibold text-[14px] mt-3">{err.act}</p>}
             </fieldset>
           </Section>
         )}
@@ -507,6 +563,7 @@ export default function Onboarding() {
                   value={food.diet}
                   onChange={(v) => setFood({ ...food, diet: v })}
                 />
+                {err.diet && <p className="text-[#a02a2a] font-semibold text-[14px] mt-2">{err.diet}</p>}
               </div>
               <div>
                 <p className="text-[14px] font-semibold mb-2">{t('onboarding.allergies_label', 'Allergies')}</p>
@@ -522,6 +579,7 @@ export default function Onboarding() {
               <div>
                 <p className="text-[14px] font-semibold mb-2">{t('onboarding.meals_per_day', 'Meals per day')}</p>
                 <Segment label="Meals per day" options={['2', '3', '4', '5']} value={food.meals} onChange={(v) => setFood({ ...food, meals: v })} />
+                {err.meals && <p className="text-[#a02a2a] font-semibold text-[14px] mt-2">{err.meals}</p>}
               </div>
               <Field
                 label={t('onboarding.dislikes_label', 'Foods you dislike')}
@@ -556,7 +614,7 @@ export default function Onboarding() {
                 Icon={Utensils}
                 head={t('landing.eat_label', 'Eat')}
                 lines={[
-                  `${food.diet}, ${food.meals} ${t('onboarding.meals_per_day', 'meals a day')}`,
+                  `${food.diet}, ${food.meals} ${t('onboarding.review_meals_unit', 'meals a day')}`,
                   food.allergies.length ? `Allergies: ${food.allergies.join(', ')}` : t('onboarding.review_no_allergies', 'No allergies'),
                   food.dislikes ? `${t('onboarding.dislikes_label', 'Dislikes')}: ${food.dislikes}` : '',
                 ]}
@@ -565,7 +623,7 @@ export default function Onboarding() {
                 svc="recover"
                 Icon={HeartPulse}
                 head={t('landing.recover_label', 'Recover')}
-                lines={painAreas.length ? painAreas.map((a) => `${areaLabel(a)}: ${pain[a].level}/10, ${pain[a].time}`) : [t('onboarding.review_no_injuries', 'Nothing hurts right now')]}
+                lines={painAreas.length ? painAreas.map((a) => `${areaLabel(a)}: ${pain[a]?.level ?? 3}/10, ${pain[a]?.time ?? ''}`) : [t('onboarding.review_no_injuries', 'Nothing hurts right now')]}
               />
               <Card className="p-5 flex gap-4 items-center">
                 <span className="size-12 rounded-xl bg-sand grid place-items-center">
@@ -595,20 +653,11 @@ export default function Onboarding() {
             <span />
           )}
           {done ? (
-            <Btn
-              onClick={async () => {
-                try {
-                  await api.completeOnboarding()
-                } catch (completionErr) {
-                  console.error('Error completing onboarding:', completionErr)
-                }
-                nav('/app/specialists')
-              }}
-            >
-              {t('onboarding.find_specialists', 'Find my specialists')} <ArrowRight size={18} aria-hidden />
+            <Btn onClick={finish} disabled={busy}>
+              {getStoredUser()?.organizationId ? t('onboarding.go_my_specialists', 'See my specialists') : t('onboarding.find_specialists', 'Find my specialists')} <ArrowRight size={18} aria-hidden />
             </Btn>
           ) : (
-            <Btn onClick={next}>
+            <Btn onClick={next} disabled={busy}>
               {step === 3 ? t('onboarding.see_profile', 'See my profile') : t('onboarding.continue', 'Continue')} <ArrowRight size={18} aria-hidden />
             </Btn>
           )}

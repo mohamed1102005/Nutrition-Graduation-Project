@@ -147,7 +147,7 @@ export default function FinanceTransactions() {
                   </td>
                   <td className="py-4 px-5 font-medium text-ink-2">
                     <div className="flex items-center gap-2">
-                      <span className={`size-2 rounded-full ${tx.type === 'subscription' ? 'bg-eat' : 'bg-move'}`} />
+                      <span className={`size-2 rounded-full ${tx.type === 'subscription' ? 'bg-eat' : tx.type === 'invoice' ? 'bg-recover' : 'bg-move'}`} />
                       <span>{tx.description}</span>
                     </div>
                   </td>
@@ -164,7 +164,11 @@ export default function FinanceTransactions() {
                     })}
                   </td>
                   <td className="py-4 px-5 text-right font-bold text-ink whitespace-nowrap">
-                    +{(tx.amount_egp ?? 0).toLocaleString('en-US')} EGP
+                    <span className={tx.status === 'refunded' ? 'text-ink-2 line-through' : ''}>
+                      {tx.status === 'refunded' ? '' : '+'}{(tx.amount_egp ?? 0).toLocaleString('en-US')} EGP
+                    </span>
+                    {tx.status === 'refunded' && <span className="block text-[11px] font-semibold text-warn">{t('finance.refunded', 'Refunded')}</span>}
+                    {tx.status === 'expired' && <span className="block text-[11px] font-semibold text-ink-2">{t('finance.expired', 'Expired')}</span>}
                   </td>
                 </tr>
               ))}

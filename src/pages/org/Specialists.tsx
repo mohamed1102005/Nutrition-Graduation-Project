@@ -26,6 +26,7 @@ interface OrgSpecialist {
   field: 'Move' | 'Eat' | 'Recover'
   bio?: string
   credentials?: string
+  active?: boolean
   activeClientCount: number
 }
 
@@ -89,6 +90,35 @@ export default function OrgSpecialists() {
   useEffect(() => {
     loadSpecialists()
   }, [])
+
+  // Deactivating cancels the specialist's upcoming sessions and ends their assignments,
+  // so it asks first; reactivating is harmless and does not.
+  const [togglingId, setTogglingId] = useState<number | null>(null)
+  const toggleActive = async (sp: OrgSpecialist) => {
+    const turnOff = sp.active !== false
+    if (
+      turnOff &&
+      !window.confirm(
+        t('org.deactivate_confirm', 'Deactivate {name}? Their upcoming sessions are cancelled and their members are unassigned.').replace('{name}', sp.name)
+      )
+    ) {
+      return
+    }
+    setTogglingId(sp.specialistId)
+    try {
+      const res = await api.setOrgSpecialistActive(sp.specialistId, !turnOff)
+      showToast(
+        turnOff
+          ? t('org.deactivated_toast', '{name} was deactivated. {n} session(s) cancelled.').replace('{name}', sp.name).replace('{n}', String(res.cancelledSessions))
+          : t('org.reactivated_toast', '{name} is available again.').replace('{name}', sp.name)
+      )
+      loadSpecialists()
+    } catch (err: any) {
+      setError(err?.message || t('org.toggle_failed', 'Could not change this specialist.'))
+    } finally {
+      setTogglingId(null)
+    }
+  }
 
   const handleCreateSpecialist = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -302,11 +332,22 @@ export default function OrgSpecialists() {
               </div>
 
               {/* Status footer */}
-              <div className="mt-5 pt-3 border-t border-line flex items-center justify-between text-xs">
-                <span className="inline-flex items-center gap-1 text-ok font-semibold">
-                  <CheckCircle2 size={14} /> Auto-approved
-                </span>
-                <span className="text-ink-2">Available for booking</span>
+              <div className="mt-5 pt-3 border-t border-line flex items-center justify-between gap-2 text-xs">
+                {sp.active === false ? (
+                  <span className="inline-flex items-center gap-1 text-bad font-semibold">{t('org.spec_inactive', 'Deactivated')}</span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-ok font-semibold">
+                    <CheckCircle2 size={14} /> {t('org.spec_active', 'Available for booking')}
+                  </span>
+                )}
+                <Btn
+                  variant="secondary"
+                  className="text-xs h-8 px-3"
+                  disabled={togglingId === sp.specialistId}
+                  onClick={() => toggleActive(sp)}
+                >
+                  {sp.active === false ? t('org.spec_activate', 'Reactivate') : t('org.spec_deactivate', 'Deactivate')}
+                </Btn>
               </div>
             </Card>
           ))}

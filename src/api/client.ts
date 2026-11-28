@@ -50,6 +50,92 @@ export interface User {
   phone?: string | null
 }
 
+export interface SpecialistEarnings {
+  paidByPlatform: boolean
+  commissionRate: number
+  totals: {
+    sessions: number
+    gross: number
+    commission: number
+    net: number
+    paid: number
+    owed: number
+    lastPaidAt: string | null
+    upcomingSessions: number
+    upcomingNet: number
+  }
+  weekly: { weekLabel: string; date: string; net: number; sessions: number }[]
+  sessions: {
+    id: number
+    status: 'completed' | 'no_show'
+    sessionType: string
+    startsAt: string
+    clientName: string
+    gross: number
+    commission: number
+    net: number
+  }[]
+  payouts: {
+    id: number
+    amountEgp: number
+    platformCutEgp: number
+    netPayoutEgp: number
+    periodStart: string
+    periodEnd: string
+    reference: string | null
+    paidAt: string | null
+  }[]
+}
+
+export interface AdminOrgSummary {
+  id: number
+  name: string
+  type: string
+  status: 'active' | 'suspended'
+  seatLimit: number
+  seatsUsed: number
+  seatPriceEgp: number
+  specialistCount: number
+  invoicedEgp: number
+  unpaidEgp: number
+  monthlyRunRateEgp: number
+  adminName: string | null
+  adminEmail: string | null
+  createdAt: string
+}
+
+export interface OrgInvoice {
+  id: number
+  periodStart: string
+  periodEnd: string
+  seatsBilled: number
+  seatPriceEgp: number
+  amountEgp: number
+  status: 'issued' | 'paid'
+  reference: string
+  issuedAt: string
+  paidAt: string | null
+}
+
+export interface OrgBilling {
+  organizationName: string
+  status: 'active' | 'suspended'
+  seatPriceEgp: number
+  seatLimit: number
+  seatsUsed: number
+  monthlyRunRateEgp: number
+  maxMonthlyEgp: number
+  totals: { invoicedEgp: number; paidEgp: number; unpaidEgp: number }
+  usage: {
+    activeMembersLast7Days: number | null
+    sessionsDelivered: number
+    sessionsUpcoming: number
+    costPerActiveMemberEgp: number | null
+    suppressed: boolean
+  }
+  invoices: OrgInvoice[]
+}
+
 export function getToken(): string | null {
   return localStorage.getItem('rebound_token')
 }
@@ -239,7 +325,7 @@ export const api = {
   async getSpecialistReviews(id: string | number) {
     return apiFetch<{
       summary: {
-        averageRating: number
+        averageRating: number | null
         totalReviews: number
         breakdown: Record<string, number>
         clientsCount: number
@@ -268,11 +354,25 @@ export const api = {
   },
 
   // --- Bookings ---
-  async createBooking(body: { specialistId: number; slotId: number; packageId?: number; sessionType: string; notes?: string }) {
+  async createBooking(body: {
+    specialistId: number
+    slotId: number
+    packageId?: number
+    sessionType: string
+    paymentMethod?: 'card' | 'fawry' | 'vodafone_cash' | 'instapay'
+    notes?: string
+  }) {
     return apiFetch<{ booking: any }>('/bookings', {
       method: 'POST',
       body: JSON.stringify(body),
     })
+  },
+
+  // Prepaid package sessions the client can still use (so they are not charged again)
+  async getPackageCredits(specialistId: number | string) {
+    return apiFetch<{
+      credits: { purchaseId: number; packageId: number; packageName: string; sessionsLeft: number; sessionsTotal: number }[]
+    }>(`/bookings/package-credits?specialistId=${specialistId}`)
   },
 
   async getBookings(tab?: 'upcoming' | 'past' | 'up') {
@@ -418,6 +518,15 @@ export const api = {
     return apiFetch<{ success: boolean }>(`/specialist/bookings/${bookingId}/cancel`, { method: 'PATCH' })
   },
 
+  async specialistNoShowBooking(bookingId: number | string) {
+    return apiFetch<{ success: boolean }>(`/specialist/bookings/${bookingId}/no-show`, { method: 'PATCH' })
+  },
+
+  // What the specialist has earned from the platform
+  async getSpecialistEarnings() {
+    return apiFetch<SpecialistEarnings>('/specialist/earnings')
+  },
+
   // --- Subscription ---
   async cancelSubscription() {
     return apiFetch<{ success: boolean }>('/checkout/cancel', { method: 'POST' })
@@ -482,14 +591,76 @@ export const api = {
 
   // --- Admin Portal ---
   async getAdminOverview() {
-    return apiFetch<{ counts: any; recentActivity: any[] }>('/admin/overview')
+    return apiFetch<{
+      counts: any
+      finance: {
+        grossRevenue: number
+        netPlatformProfit: number
+        mrr: number
+        organizationRevenue: number
+        organizationUnpaid: number
+        specialistPending: number
+        specialistDisbursed: number
+      }
+      recentActivity: any[]
+    }>('/admin/overview')
   },
 
-  async getAdminUsers(params: { q?: string; role?: string; status?: string } = {}) {
+  // Organizations (platform admin)
+  async getAdminOrgs(q?: string) {
+    const query = q ? `?q=${encodeURIComponent(q)}` : ''
+    return apiFetch<{
+      organizations: AdminOrgSummary[]
+      totals: { organizations: number; seatsUsed: number; seatLimit: number; monthlyRunRateEgp: number; invoicedEgp: number; unpaidEgp: number }
+    }>(`/admin/orgs${query}`)
+  },
+
+  async getAdminOrg(id: number | string) {
+    return apiFetch<{
+      organization: AdminOrgSummary & {
+        inviteCode: string
+        membersWithSpecialist: number
+        membersWithoutSpecialist: number
+        activeMembersLast7Days: number
+        sessionsDelivered: number
+        sessionsUpcoming: number
+      }
+      specialists: { specialistId: number; name: string; type: string; field: string; activeClientCount: number }[]
+      invoices: OrgInvoice[]
+    }>(`/admin/orgs/${id}`)
+  },
+
+  async updateAdminOrg(id: number | string, body: { seatLimit?: number; seatPriceEgp?: number; status?: 'active' | 'suspended' }) {
+    return apiFetch<{ organization: AdminOrgSummary }>(`/admin/orgs/${id}`, { method: 'PATCH', body: JSON.stringify(body) })
+  },
+
+  async createOrgInvoice(organizationId: number, periodStart?: string) {
+    return apiFetch<{ invoice: any }>('/finance/org-invoices', {
+      method: 'POST',
+      body: JSON.stringify({ organizationId, periodStart }),
+    })
+  },
+
+  async markOrgInvoicePaid(invoiceId: number) {
+    return apiFetch<{ invoice: any }>(`/finance/org-invoices/${invoiceId}/pay`, { method: 'PATCH' })
+  },
+
+  // Engagement analytics (platform: all/b2c/b2b/organization, org admin: own organization)
+  async getAnalytics(params: { range?: '7d' | '30d' | '90d'; scope?: string; orgId?: number } = {}) {
+    const qs = new URLSearchParams()
+    if (params.range) qs.set('range', params.range)
+    if (params.scope) qs.set('scope', params.scope)
+    if (params.orgId) qs.set('orgId', String(params.orgId))
+    const query = qs.toString() ? `?${qs.toString()}` : ''
+    return apiFetch<any>(`/analytics${query}`)
+  },
+
+  async getAdminUsers(params: { q?: string; role?: string; status?: string; orgId?: number | 'none' } = {}) {
     const qs = new URLSearchParams()
     if (params.q) qs.set('q', params.q)
     if (params.role) qs.set('role', params.role)
     if (params.status) qs.set('status', params.status)
+    if (params.orgId) qs.set('orgId', String(params.orgId))
     const query = qs.toString() ? `?${qs.toString()}` : ''
     return apiFetch<{ users: any[] }>(`/admin/users${query}`)
   },
@@ -513,14 +684,24 @@ export const api = {
     })
   },
 
-  async adminCreateUser(body: { name: string; email: string; password: string; role: 'client' | 'specialist' | 'admin' | 'finance' }) {
+  async adminCreateUser(body: {
+    name: string
+    email: string
+    password: string
+    role: 'client' | 'specialist' | 'admin' | 'finance'
+    // specialists only
+    type?: 'trainer' | 'nutritionist' | 'physical_therapist'
+    credentials?: string
+    rateEgp?: number
+    city?: string
+  }) {
     return apiFetch<{ user: any }>('/admin/users', {
       method: 'POST',
       body: JSON.stringify(body),
     })
   },
 
-  async adminUpdateUserRole(userId: number | string, role: 'client' | 'specialist' | 'admin' | 'finance') {
+  async adminUpdateUserRole(userId: number | string, role: 'client' | 'admin' | 'finance') {
     return apiFetch<{ user: any }>(`/admin/users/${userId}/role`, {
       method: 'PATCH',
       body: JSON.stringify({ role }),
@@ -535,6 +716,11 @@ export const api = {
         mrr: number
         subscriptionRevenue: number
         sessionRevenue: number
+        organizationRevenue: number
+        organizationUnpaid: number
+        sessionCashHeld: number
+        commissionEarned: number
+        commissionRate: number
         specialistDisbursed: number
         specialistPending: number
         netPlatformProfit: number
@@ -542,8 +728,12 @@ export const api = {
         completedSessions: number
         arpu: number
       }
-      weeklyTrend: { weekLabel: string; date: string; revenue: number; subscriptions: number; sessions: number }[]
-      revenueStreams: { subscriptions: { amount: number; percentage: number }; sessions: { amount: number; percentage: number } }
+      weeklyTrend: { weekLabel: string; date: string; revenue: number; subscriptions: number; sessions: number; organizations: number }[]
+      revenueStreams: {
+        subscriptions: { amount: number; percentage: number }
+        sessions: { amount: number; percentage: number }
+        organizations: { amount: number; percentage: number }
+      }
       paymentMethods: Record<string, { count: number; total: number }>
       recentTransactions: any[]
     }>('/finance/overview')
@@ -720,6 +910,29 @@ export const api = {
     return apiFetch<{ assignment: any }>(`/org/assignments/${clientId}/${specialistId}/end`, {
       method: 'PATCH',
     })
+  },
+
+  async getOrgBilling() {
+    return apiFetch<OrgBilling>('/org/billing')
+  },
+
+  async removeOrgMember(memberId: number) {
+    return apiFetch<{ removed: boolean; cancelledSessions: number }>(`/org/members/${memberId}/remove`, { method: 'POST' })
+  },
+
+  async rotateOrgInviteCode() {
+    return apiFetch<{ inviteCode: string }>('/org/invite-code/rotate', { method: 'POST' })
+  },
+
+  async requestOrgSeats(seats: number, note?: string) {
+    return apiFetch<{ requested: boolean }>('/org/seat-request', { method: 'POST', body: JSON.stringify({ seats, note }) })
+  },
+
+  async setOrgSpecialistActive(specialistId: number, active: boolean) {
+    return apiFetch<{ specialistId: number; active: boolean; cancelledSessions: number }>(
+      `/org/specialists/${specialistId}/${active ? 'activate' : 'deactivate'}`,
+      { method: 'POST' }
+    )
   },
 
   async getOrgStats() {

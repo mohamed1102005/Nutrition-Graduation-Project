@@ -36,9 +36,12 @@ const getNavItems = (t: (key: string, fallback?: string) => string, isOrgMember 
     { to: '/app/today', label: t('nav.today'), Icon: House },
     { to: '/app/clients', label: t('nav.clients'), Icon: Contact },
     { to: '/app/schedule', label: t('nav.schedule'), Icon: CalendarDays },
+    { to: '/app/earnings', label: t('nav.earnings', 'Earnings'), Icon: Coins },
   ],
   Admin: [
     { to: '/app/overview', label: t('nav.overview'), Icon: LayoutDashboard },
+    { to: '/app/orgs', label: t('nav.orgs', 'Organizations'), Icon: Building2 },
+    { to: '/app/finance/overview', label: t('nav.finance', 'Finance'), Icon: Coins },
     { to: '/app/users', label: t('nav.users'), Icon: Users },
     { to: '/app/approvals', label: t('nav.approvals'), Icon: ShieldCheck },
     { to: '/app/admin/support', label: t('nav.support'), Icon: Headset },
@@ -53,6 +56,7 @@ const getNavItems = (t: (key: string, fallback?: string) => string, isOrgMember 
     { to: '/app/org', label: t('nav.dashboard', 'Dashboard'), Icon: LayoutDashboard },
     { to: '/app/org/members', label: t('nav.members', 'Members'), Icon: Users },
     { to: '/app/org/specialists', label: t('nav.specialists', 'Specialists'), Icon: Contact },
+    { to: '/app/org/billing', label: t('nav.billing', 'Billing'), Icon: CreditCard },
   ],
 })
 
@@ -262,6 +266,11 @@ export default function Shell() {
       if (token) {
         try {
           const user = await api.getMe()
+          // A client who has not finished onboarding has no profile for specialists to work with.
+          if (user?.role === 'client' && user.onboardingCompleted === false) {
+            go('/onboarding', { replace: true })
+            return
+          }
           setCurrentUser(user)
           setRole(roleFromUser(user))
           return

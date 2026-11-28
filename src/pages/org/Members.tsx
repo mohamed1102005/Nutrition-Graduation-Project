@@ -75,6 +75,11 @@ export default function OrgMembers() {
   const [ending, setEnding] = useState(false)
   const [endError, setEndError] = useState<string | null>(null)
 
+  // Remove Member Dialog State (frees the seat)
+  const [removingMember, setRemovingMember] = useState<OrgMember | null>(null)
+  const [removing, setRemoving] = useState(false)
+  const [removeError, setRemoveError] = useState<string | null>(null)
+
   // Global success flash message
   const [successToast, setSuccessToast] = useState<string | null>(null)
 
@@ -172,6 +177,26 @@ export default function OrgMembers() {
       setEndError(err?.message || 'Failed to end assignment.')
     } finally {
       setEnding(false)
+    }
+  }
+
+  // Handle removing a member: frees the seat, ends sponsorship and assignments
+  const handleRemoveMember = async () => {
+    if (!removingMember) return
+    setRemoveError(null)
+    setRemoving(true)
+    try {
+      const res = await api.removeOrgMember(removingMember.id)
+      showToast(
+        t('org.removed_toast', '{member} was removed and the seat is free again.').replace('{member}', removingMember.name) +
+          (res.cancelledSessions > 0 ? ` ${t('org.removed_sessions', '{n} upcoming session(s) were cancelled.').replace('{n}', String(res.cancelledSessions))}` : '')
+      )
+      setRemovingMember(null)
+      loadData(searchQuery)
+    } catch (err: any) {
+      setRemoveError(err?.message || t('org.remove_failed', 'Could not remove this member.'))
+    } finally {
+      setRemoving(false)
     }
   }
 
@@ -357,6 +382,16 @@ export default function OrgMembers() {
                       >
                         <UserPlus size={14} /> Assign
                       </Btn>
+                      <Btn
+                        variant="secondary"
+                        onClick={() => {
+                          setRemovingMember(member)
+                          setRemoveError(null)
+                        }}
+                        className="text-xs h-8 px-3 ms-2 text-bad"
+                      >
+                        {t('org.remove_member', 'Remove')}
+                      </Btn>
                     </td>
                   </tr>
                 ))}
@@ -491,6 +526,39 @@ export default function OrgMembers() {
               disabled={ending}
             >
               {ending ? t('org.ending_btn', 'Ending...') : t('org.confirm_end_btn', 'End Assignment')}
+            </Btn>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Remove Member Confirmation Dialog */}
+      <Dialog
+        open={Boolean(removingMember)}
+        onClose={() => {
+          setRemovingMember(null)
+          setRemoveError(null)
+        }}
+        title={t('org.remove_title', 'Remove member')}
+      >
+        <div className="space-y-4 pt-1">
+          <p className="text-sm text-ink-2">
+            {t('org.remove_desc', 'Remove {member} from your organization? Their sponsored access ends and the seat becomes free.').replace('{member}', removingMember?.name ?? '')}
+          </p>
+          <div className="p-3 rounded-xl bg-sand/60 border border-line text-xs text-ink-2 leading-relaxed">
+            {t('org.remove_note', 'Their specialist assignments end and upcoming sessions with your specialists are cancelled. They keep their own account and history, and can subscribe on their own.')}
+          </div>
+          {removeError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-medium flex items-center gap-2">
+              <AlertCircle size={16} className="shrink-0 text-red-600" />
+              <span>{removeError}</span>
+            </div>
+          )}
+          <div className="flex justify-end gap-2.5 pt-2">
+            <Btn type="button" variant="secondary" onClick={() => { setRemovingMember(null); setRemoveError(null) }} disabled={removing}>
+              {t('common.cancel', 'Cancel')}
+            </Btn>
+            <Btn type="button" variant="primary" className="bg-bad text-white hover:bg-[#852222]" onClick={handleRemoveMember} disabled={removing}>
+              {removing ? t('org.removing_btn', 'Removing...') : t('org.confirm_remove_btn', 'Remove member')}
             </Btn>
           </div>
         </div>
