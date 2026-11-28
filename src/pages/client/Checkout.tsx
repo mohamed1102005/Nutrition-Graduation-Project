@@ -17,6 +17,7 @@ import {
 import { Avatar, Btn, Card, Field, inputCls } from '../../ui'
 import { api, getStoredUser } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
+import { CareTeamPicker, type CareChoices } from '../../components/care/CareTeamPicker'
 
 const paymentMethodsConfig = [
   { id: 'Card', labelKey: 'checkout.card', subKey: 'checkout.card_sub', defaultLabel: 'Bank Card', defaultSub: 'Visa, Mastercard & Meeza', icon: CreditCard },
@@ -74,10 +75,8 @@ export default function Checkout() {
   const [plan, setPlan] = useState<(typeof PLANS)[number]['id']>(
     () => PLANS.find((x) => x.id === o.plan)?.id ?? 'Starter',
   )
-  // Care team: clients never pick specialists, the platform matches them. At renewal they can
-  // ask for a different one in any field; `change` holds those fields (move, eat, recover).
-  const [team, setTeam] = useState<any[]>([])
-  const [change, setChange] = useState<string[]>([])
+  // Care team: the platform suggests a specialist per field and the client can pick someone else.
+  const [choices, setChoices] = useState<CareChoices>({})
   const [assigned, setAssigned] = useState<{ specialists: any[]; unfilled: string[] } | null>(null)
   // What was charged. `total` drops to 0 once the membership is active, so the receipt keeps its own copy.
   const [paidTotal, setPaidTotal] = useState(0)
@@ -85,14 +84,12 @@ export default function Checkout() {
   useEffect(() => {
     if (isSponsored) return setSub(null)
     api.getCurrentSubscription().then((r) => setSub(r.subscription)).catch(() => setSub(null))
-    api.getMySpecialists().then((r) => setTeam(r.specialists ?? [])).catch(() => setTeam([]))
   }, [isSponsored])
 
   // Booking needs an active membership. Sponsored members and reschedules skip payment entirely.
   const needsPlan = !isSponsored && !o.resched && sub === null
   const fieldKey = (f: string) => f.toLowerCase()
   const fieldName = (f: string) => t(`checkout.field_${fieldKey(f)}`, f)
-  const toggleChange = (f: string) => setChange((c) => (c.includes(f) ? c.filter((x) => x !== f) : [...c, f]))
   const planPrice = PLANS.find((x) => x.id === plan)!.price
   const total = isSponsored || o.resched ? 0 : (needsPlan ? planPrice : 0) + (bookingMode ? o.total : 0)
 
@@ -130,7 +127,7 @@ export default function Checkout() {
 
       // 1. Membership first (the server refuses bookings without one).
       if (needsPlan) {
-        const res = await api.checkout(plan, methodMap[m] || 'card', change as Array<'move' | 'eat' | 'recover'>)
+        const res = await api.checkout(plan, methodMap[m] || 'card', choices)
         ref = res?.subscription?.reference || ''
         setSub(res?.subscription ?? {})
         if (res?.careTeam) setAssigned(res.careTeam)
@@ -333,35 +330,6 @@ export default function Checkout() {
             </Card>
           ) : (
             <div className="space-y-4">
-              {needsPlan && team.length > 0 && (
-                <div>
-                  <p className="text-xs font-bold text-ink-2 mb-1">{t('checkout.team_title', 'Your care team')}</p>
-                  <p className="text-xs text-ink-2 mb-2">
-                    {t('checkout.team_renew_hint', 'You keep your specialists when you renew. Tick anyone you would like us to replace.')}
-                  </p>
-                  <div className="grid gap-2">
-                    {team.map((sp) => {
-                      const f = fieldKey(sp.field)
-                      const on = change.includes(f)
-                      return (
-                        <label
-                          key={sp.specialistId}
-                          className={`flex items-center justify-between gap-3 p-3 rounded-xl border bg-white cursor-pointer ${on ? 'border-ink border-2' : 'border-line hover:border-ink/40'}`}
-                        >
-                          <span>
-                            <span className="font-bold text-sm block">{sp.name}</span>
-                            <span className="text-xs text-ink-2">{fieldName(sp.field)}</span>
-                          </span>
-                          <span className="flex items-center gap-2 text-xs font-semibold">
-                            {t('checkout.team_change', 'Change')}
-                            <input type="checkbox" className="size-5 accent-ink" checked={on} onChange={() => toggleChange(f)} />
-                          </span>
-                        </label>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
               {needsPlan && (
                 <div>
                   <p className="text-xs font-bold text-ink-2 mb-2">{lang === 'ar' ? 'اختر عضويتك (مطلوبة للحجز)' : 'Choose your membership (required to book)'}</p>
@@ -385,6 +353,7 @@ export default function Checkout() {
                   </div>
                 </div>
               )}
+              {needsPlan && <CareTeamPicker plan={plan} choices={choices} onChange={setChoices} />}
               <div>
                 <label className="text-xs font-bold text-ink-2 block mb-2">
                   {t('checkout.select_method', 'Select Payment Method')}

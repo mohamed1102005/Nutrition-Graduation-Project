@@ -104,6 +104,32 @@ export interface AdminOrgSummary {
   createdAt: string
 }
 
+export type CareField = 'move' | 'eat' | 'recover'
+
+/** One specialist a client can pick at checkout. */
+export interface CareTeamOption {
+  id: number
+  name: string
+  photoUrl: string | null
+  credentials: string
+  bio: string | null
+  rateEgp: number
+  yearsExperience: number
+  openSlots: number
+  rating: number
+  reviewsCount: number
+  /** The platform's suggestion: the client's current specialist, else the best match. */
+  suggested: boolean
+}
+
+export interface CareTeamOptions {
+  /** Starter covers one specialist: the client picks a trainer or a dietitian. */
+  pickOne: boolean
+  fields: Array<{ field: CareField; currentId: number | null; suggestedId: number | null; specialists: CareTeamOption[] }>
+  /** The platform's suggestion per field. */
+  defaultChoices: Partial<Record<CareField, number>>
+}
+
 export interface OrgInvoice {
   id: number
   periodStart: string
@@ -454,16 +480,20 @@ export const api = {
   },
 
   // --- Checkout ---
-  // changeFields: at renewal, the fields (move, eat, recover) where the client wants a different specialist.
+  // choices: the specialists the client picked, { move: 12, eat: 15 }. Fields left out get the platform's suggestion.
   async checkout(
     planName: 'Starter' | 'Plus' | 'Full Team',
     method: 'card' | 'fawry' | 'vodafone_cash' | 'instapay',
-    changeFields: Array<'move' | 'eat' | 'recover'> = [],
+    choices: Partial<Record<CareField, number>> = {},
   ) {
     return apiFetch<{ subscription: any; careTeam?: { specialists: any[]; unfilled: string[] } }>('/checkout', {
       method: 'POST',
-      body: JSON.stringify({ planName, method, changeFields }),
+      body: JSON.stringify({ planName, method, choices }),
     })
+  },
+
+  async getCareTeamOptions(plan: 'Starter' | 'Plus' | 'Full Team') {
+    return apiFetch<CareTeamOptions>(`/my/care-team/options?plan=${encodeURIComponent(plan)}`)
   },
 
   async getCurrentSubscription() {
