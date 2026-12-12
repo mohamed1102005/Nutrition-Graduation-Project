@@ -29,38 +29,20 @@ import { api } from '../../api'
 import { StarRating } from '../../components/ui/StarRating'
 import { SupportModal } from '../../components/support/SupportModal'
 import { useLanguage } from '../../context/LanguageContext'
+import { cairoSlot } from '../../components/care/bookingUtils'
 
 // Group open slots by calendar day in Cairo time (what the booking page uses too).
-function groupSlotsByDay(slots: any[]) {
-  const fmt = (iso: string, o: Intl.DateTimeFormatOptions, loc = 'en-GB') =>
-    new Intl.DateTimeFormat(loc, { timeZone: 'Africa/Cairo', ...o }).format(new Date(iso))
-  const map = new Map<string, { key: string; weekday: string; day: number; month: string; times: string[] }>()
+function groupSlotsByDay(slots: any[], lang: string) {
+  const map = new Map<string, { key: string; weekday: string; day: string; month: string; times: string[] }>()
   slots.forEach((sl) => {
-    const iso = sl.startsAt || sl.starts_at
-    const [dd, mm, yyyy] = fmt(iso, { day: '2-digit', month: '2-digit', year: 'numeric' }).split('/')
-    const key = `${yyyy}-${mm}-${dd}`
-    if (!map.has(key)) map.set(key, { key, weekday: fmt(iso, { weekday: 'short' }), day: Number(dd), month: fmt(iso, { month: 'short' }), times: [] })
-    map.get(key)!.times.push(fmt(iso, { hour: 'numeric', minute: '2-digit', hour12: true }, 'en-US'))
+    const c = cairoSlot(sl.startsAt || sl.starts_at, lang)
+    if (!map.has(c.key)) map.set(c.key, { key: c.key, weekday: c.weekday, day: c.day, month: c.month, times: [] })
+    map.get(c.key)!.times.push(c.time)
   })
   return [...map.values()].slice(0, 14)
 }
 
 type Filter = 'all' | Svc
-
-function formatNextSlot(startsAtStr?: string) {
-  if (!startsAtStr) return 'No open slots'
-  const d = new Date(startsAtStr)
-  const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-  const dow = dayNames[d.getDay()]
-  const date = d.getDate()
-  const mon = months[d.getMonth()]
-  const h = d.getHours()
-  const m = String(d.getMinutes()).padStart(2, '0')
-  const ap = h >= 12 ? 'PM' : 'AM'
-  const h12 = h % 12 || 12
-  return `${dow} ${date} ${mon}, ${h12}:${m} ${ap}`
-}
 
 function formatDate(isoStr?: string) {
   if (!isoStr) return ''
@@ -91,13 +73,13 @@ function parseFocusTags(raw: any): string[] {
   if (typeof raw === 'string') {
     return raw.split(',').map((x) => x.trim()).filter(Boolean)
   }
-  return ['Rehab', 'Strength']
+  return []
 }
 
 export function SpecialistProfile() {
   const { id } = useParams()
   const nav = useNavigate()
-  const { t, isRtl } = useLanguage()
+  const { t, isRtl, lang } = useLanguage()
   const [tab, setTab] = useState<'about' | 'avail' | 'pack' | 'reviews'>('about')
   const [slot, setSlot] = useState(0)
   const [spData, setSpData] = useState<any>(null)
@@ -145,10 +127,14 @@ export function SpecialistProfile() {
   const [reportModalOpen, setReportModalOpen] = useState<boolean>(false)
   // Specialists are assigned, not picked: only someone on my care team can be booked or reported.
   const [onTeam, setOnTeam] = useState<boolean | null>(null)
+  // A new individual has no team and no membership yet: they confirm their specialists at checkout.
+  const [hasMembership, setHasMembership] = useState<boolean | null>(null)
+  const [loadFailed, setLoadFailed] = useState(false)
 
   const loadData = () => {
     if (!id) return
     setLoading(true)
+    setLoadFailed(false)
     Promise.all([
       api.getSpecialist(id),
       api.getSpecialistSlots(id),
@@ -161,6 +147,7 @@ export function SpecialistProfile() {
       .then(([spRes, slotsRes, reviewsRes, teamRes]) => {
         setSpData(spRes.specialist)
         setOnTeam(teamRes ? teamRes.specialists.some((m: any) => String(m.specialistId) === String(spRes.specialist.id)) : null)
+        setHasMembership(teamRes ? teamRes.hasMembership !== false : null)
         setSlotsList(slotsRes.slots || [])
         if (reviewsRes) {
           setReviewsData(reviewsRes)
@@ -172,6 +159,7 @@ export function SpecialistProfile() {
       })
       .catch((err) => {
         console.error('Failed to load profile:', err)
+        setLoadFailed(true)
       })
       .finally(() => setLoading(false))
   }
@@ -217,10 +205,10 @@ export function SpecialistProfile() {
             : 'move')) as Svc,
         role:
           spData.type === 'physical_therapist'
-            ? 'Physical therapist'
+            ? t('role.physical_therapist', 'Physical therapist')
             : spData.type === 'nutritionist'
-            ? 'Dietitian'
-            : 'Personal trainer',
+            ? t('role.dietitian', 'Dietitian')
+            : t('role.trainer', 'Personal trainer'),
         cred: spData.credentials,
         langs: Array.isArray(spData.languages) ? spData.languages.join(', ') : spData.languages,
         sessions: spData.sessionsCompleted ?? spData.sessions_completed ?? 0,
@@ -238,9 +226,15 @@ export function SpecialistProfile() {
     return (
       <Card>
         <EmptyState
-          title="We couldn't find that specialist"
-          text="The profile may have moved."
-          action={<Btn to="/app/my-specialists">{t('nav.my_specialists', 'My Specialists')}</Btn>}
+          title={loadFailed ? t('profile.load_failed_title', 'We could not load this profile') : t('booking.not_found_title', "We couldn't find that specialist")}
+          text={loadFailed ? t('profile.load_failed_text', 'Check your connection and try again.') : t('profile.not_found_text', 'The profile may have moved.')}
+          action={
+            loadFailed ? (
+              <Btn onClick={loadData}>{t('my_specialists.retry', 'Try again')}</Btn>
+            ) : (
+              <Btn to="/app/my-specialists">{t('nav.my_specialists', 'My Specialists')}</Btn>
+            )
+          }
         />
       </Card>
     )
@@ -257,15 +251,16 @@ export function SpecialistProfile() {
     slotsList.length > 0
       ? slotsList.slice(0, 4).map((sl: any) => ({
           id: sl.id,
-          label: formatNextSlot(sl.startsAt || sl.starts_at),
+          label: cairoSlot(sl.startsAt || sl.starts_at, lang).label,
         }))
       : []
 
-  const availDays = groupSlotsByDay(slotsList)
+  const availDays = groupSlotsByDay(slotsList, lang)
   const bookQuery = (i: number) => (formattedSlots[i]?.id ? `?slotId=${formattedSlots[i].id}` : '')
   const book = () => nav(`/app/specialists/${s.id}/book${bookQuery(slot)}`)
 
-  const canBook = onTeam !== false
+  // Bookable when on the care team, or when a new individual has no membership yet (checkout confirms the team).
+  const canBook = onTeam !== false || hasMembership === false
   const panel = !canBook ? (
     <Card className="p-6">
       <p className="h-display text-[20px]" style={{ letterSpacing: '-0.02em' }}>
@@ -284,7 +279,7 @@ export function SpecialistProfile() {
         {t('specialists.next_free_slots')}
       </p>
       <p className="text-[14px] text-ink-2">{t('specialists.cairo_time')}</p>
-      <div role="radiogroup" aria-label="Next free slots" className="grid gap-2 mt-4">
+      <div role="radiogroup" aria-label={t('profile.next_free_aria', 'Next free slots')} className="grid gap-2 mt-4">
         {formattedSlots.map((x, i) => (
           <button
             key={i}
@@ -392,7 +387,7 @@ export function SpecialistProfile() {
 
           <div className="mt-6">
             <Tabs
-              label="Profile sections"
+              label={t('profile.sections_aria', 'Profile sections')}
               value={tab}
               onChange={setTab as any}
               tabs={[
@@ -674,7 +669,7 @@ export function SpecialistProfile() {
             {tab === 'pack' && (
               <div className="grid md:grid-cols-3 gap-4">
                 {[
-                  { id: 'single', name: 'Single session', n: 1, price: s.rate, note: 'One 30 minute session.' },
+                  { id: 'single', name: t('booking.single', 'Single session'), n: 1, price: s.rate, note: t('profile.single_note', 'One 30 minute session.') },
                   ...s.packages.filter((p: any) => p.sessionsCount > 1).map((p: any) => ({ id: String(p.id), name: p.name, n: p.sessionsCount, price: p.priceEgp, note: p.description || '' })),
                 ].map((p) => (
                   <Card key={p.id} className="p-6 flex flex-col">
@@ -686,8 +681,8 @@ export function SpecialistProfile() {
                       <span className="font-semibold">EGP</span>
                     </p>
                     <p className="text-[14px] text-ink-2">
-                      {p.n} {p.n === 1 ? 'session' : 'sessions'} ·{' '}
-                      <span className="num">{Math.round(p.price / p.n)}</span> EGP each
+                      {p.n} {p.n === 1 ? t('booking.session_one', 'session') : t('booking.session_many', 'sessions')} ·{' '}
+                      <span className="num">{Math.round(p.price / p.n)}</span> {t('profile.egp_each', 'EGP each')}
                     </p>
                     <p className="text-[15px] mt-3 text-ink-2">{p.note}</p>
                   </Card>
