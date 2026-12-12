@@ -148,6 +148,7 @@ export interface AdminOrgSummary {
 export interface AiDraftItem {
   dayOfWeek: number
   title: string
+  instructions?: string | null
   sets?: number | null
   reps?: string | null
   tempo?: string | null
@@ -167,11 +168,24 @@ export interface AiDraftMeal {
   fatG?: number | null
 }
 
+/** Why a draft was flagged for a specialist. `items` names what was not understood (an allergy, a diet, a body area). */
+export interface AiReviewReason {
+  code: string
+  items?: string[]
+}
+
+/** Why the rule-based generator answered instead of the AI model. */
+export type AiFallbackReason = 'no_key' | 'unsupported_provider' | 'timeout' | 'provider_error' | 'invalid_output'
+
 /** The plan draft the server builds, from the AI model or the rule-based generator. */
 export interface AiPlanDraft {
   summary: string
   disclaimer: string
   needsReview: boolean
+  reviewReasons: AiReviewReason[]
+  /** Inputs the generator could not apply (goal, equipment, daysPerWeek, diet, diet_preference). */
+  notApplied: string[]
+  injuryNotes: string | null
   injuryAreas: string[]
   adjustments?: { removedMoves: string[]; replacedMeals: string[] }
   move: AiDraftItem[]
@@ -180,12 +194,27 @@ export interface AiPlanDraft {
 }
 
 export interface AiPlanRequest {
+  /** lose_fat | build_muscle | recover_injury | stay_healthy (the profile values). */
   goal?: string
   daysPerWeek?: number
   injuries?: { bodyArea: string; painLevel: number }[]
   injuryNotes?: string
   equipment?: string[]
   diet?: string
+  /** true once the client ticks the AI notice; the server stores it. */
+  consent?: boolean
+}
+
+export type AiField = 'move' | 'eat' | 'recover'
+
+export interface AiStatus {
+  consent: { accepted: boolean; version: number; acceptedAt: string | null }
+  /** true: the request goes to an outside AI provider. false: only our rule-based generator runs. */
+  externalProvider: boolean
+  usage: { used: number; max: number; remaining: number }
+  fieldsWithoutSpecialist: AiField[]
+  profileGoal: string | null
+  profileDiet: string | null
 }
 
 export type CareField = 'move' | 'eat' | 'recover'
@@ -674,16 +703,28 @@ export const api = {
 
   // --- AI Planner ---
   async generateAiPlan(body: AiPlanRequest) {
-    return apiFetch<{ requestId: number; source: 'ai' | 'fallback'; provider: string; draft: AiPlanDraft }>('/ai/plan', {
+    return apiFetch<{
+      requestId: number
+      source: 'ai' | 'fallback'
+      provider: string
+      fallbackReason: AiFallbackReason | null
+      draft: AiPlanDraft
+      fieldsWithoutSpecialist: AiField[]
+      usage: AiStatus['usage']
+    }>('/ai/plan', {
       method: 'POST',
       body: JSON.stringify(body),
     })
   },
 
   async sendAiPlan(requestId: number) {
-    return apiFetch<{ message: string; plans: any[] }>(`/ai/plan/${requestId}/send`, {
+    return apiFetch<{ success: boolean; requestId: number; planIds: number[]; sentFields: AiField[]; skippedFields: AiField[] }>(`/ai/plan/${requestId}/send`, {
       method: 'POST',
     })
+  },
+
+  async getAiStatus() {
+    return apiFetch<AiStatus>('/ai/status')
   },
 
   // --- Checkout ---
