@@ -14,7 +14,7 @@ import {
   Copy,
   Check,
 } from 'lucide-react'
-import { Card, PageHead, Btn, Dialog, Field, PasswordInput, inputCls, Skeleton, EmptyState } from '../../ui'
+import { Card, PageHead, Btn, Dialog, Field, inputCls, Skeleton, EmptyState } from '../../ui'
 import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
 
@@ -27,6 +27,8 @@ interface OrgSpecialist {
   bio?: string
   credentials?: string
   active?: boolean
+  suspendedByPlatform?: boolean
+  pendingFirstLogin?: boolean
   activeClientCount: number
 }
 
@@ -36,8 +38,8 @@ interface OrgSpecialist {
  * Provides organization administrators with specialist oversight:
  * - View existing internal organization specialists (trainers, dietitians, therapists)
  * - Monitor active client caseload per specialist
- * - Add a new specialist with temporary credentials
- * - Prompts admin to securely share temporary credentials upon creation
+ * - Add a new specialist; the server makes a one-time temporary password (the admin never
+ *   chooses one), and the specialist must replace it at first sign-in
  */
 export default function OrgSpecialists() {
   const { t } = useLanguage()
@@ -49,7 +51,6 @@ export default function OrgSpecialists() {
   const [createOpen, setCreateOpen] = useState(false)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
   const [type, setType] = useState<'trainer' | 'nutritionist' | 'physical_therapist'>('trainer')
   const [bio, setBio] = useState('')
   const [credentials, setCredentials] = useState('')
@@ -62,8 +63,10 @@ export default function OrgSpecialists() {
     email: string
     password: string
     field: string
+    reset?: boolean
   } | null>(null)
   const [copiedPass, setCopiedPass] = useState(false)
+  const [copyError, setCopyError] = useState(false)
 
   // Success Toast
   const [successToast, setSuccessToast] = useState<string | null>(null)
@@ -124,22 +127,16 @@ export default function OrgSpecialists() {
     e.preventDefault()
     setCreateError(null)
 
-    if (!name.trim() || !email.trim() || !password) {
-      setCreateError('Please fill out all required fields.')
-      return
-    }
-
-    if (password.length < 8) {
-      setCreateError('Temporary password must be at least 8 characters.')
+    if (!name.trim() || !email.trim()) {
+      setCreateError(t('orgp.fill_required', 'Please fill out all required fields.'))
       return
     }
 
     setCreating(true)
     try {
-      await api.createOrgSpecialist({
+      const created = await api.createOrgSpecialist({
         name: name.trim(),
         email: email.trim(),
-        password,
         type,
         bio: bio.trim() || undefined,
         credentials: credentials.trim() || undefined,
@@ -152,23 +149,23 @@ export default function OrgSpecialists() {
       setCreatedSpecInfo({
         name: name.trim(),
         email: email.trim(),
-        password,
+        password: created.temporaryPassword,
         field: fieldName,
       })
+      setCopyError(false)
 
       // Reset form fields
       setName('')
       setEmail('')
-      setPassword('')
       setType('trainer')
       setBio('')
       setCredentials('')
       setCreateOpen(false)
 
-      showToast('Specialist created successfully and auto-approved.')
+      showToast(t('orgp.created_toast', 'Specialist created successfully and auto-approved.'))
       loadSpecialists()
     } catch (err: any) {
-      setCreateError(err?.message || 'Failed to create specialist.')
+      setCreateError(err?.message || t('orgp.create_failed', 'Failed to create specialist.'))
     } finally {
       setCreating(false)
     }
@@ -178,10 +175,29 @@ export default function OrgSpecialists() {
     if (!createdSpecInfo?.password) return
     try {
       await navigator.clipboard.writeText(createdSpecInfo.password)
+      setCopyError(false)
       setCopiedPass(true)
       setTimeout(() => setCopiedPass(false), 2500)
     } catch {
-      // Fallback
+      // Blocked clipboard: say so. The password is on screen and can be selected by hand.
+      setCopiedPass(false)
+      setCopyError(true)
+    }
+  }
+
+  // A forgotten password: a new one-time password, same rules (the server refuses while members are assigned).
+  const resetPassword = async (sp: OrgSpecialist) => {
+    if (!window.confirm(t('orgp.reset_confirm', 'Reset the password for {name}? They must choose a new one the next time they sign in.').replace('{name}', sp.name))) return
+    setTogglingId(sp.specialistId)
+    try {
+      const res = await api.resetOrgSpecialistPassword(sp.specialistId)
+      setCopyError(false)
+      setCreatedSpecInfo({ name: sp.name, email: sp.email, password: res.temporaryPassword, field: sp.field, reset: true })
+      loadSpecialists()
+    } catch (err: any) {
+      setError(err?.message || t('orgp.reset_failed', 'Could not reset the password.'))
+    } finally {
+      setTogglingId(null)
     }
   }
 
@@ -332,22 +348,39 @@ export default function OrgSpecialists() {
               </div>
 
               {/* Status footer */}
-              <div className="mt-5 pt-3 border-t border-line flex items-center justify-between gap-2 text-xs">
-                {sp.active === false ? (
+              <div className="mt-5 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs">
+                {sp.suspendedByPlatform ? (
+                  <span className="inline-flex flex-col text-bad font-semibold">
+                    {t('orgp.platform_suspended', 'Suspended by Rebound')}
+                    <span className="font-normal text-ink-2">{t('orgp.platform_suspended_note', 'Only the Rebound team can lift this. Contact support.')}</span>
+                  </span>
+                ) : sp.active === false ? (
                   <span className="inline-flex items-center gap-1 text-bad font-semibold">{t('org.spec_inactive', 'Deactivated')}</span>
+                ) : sp.pendingFirstLogin ? (
+                  <span className="inline-flex items-center gap-1 text-warn font-semibold">{t('orgp.pending_first_login', 'Waiting for first sign-in')}</span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-ok font-semibold">
                     <CheckCircle2 size={14} /> {t('org.spec_active', 'Available for booking')}
                   </span>
                 )}
-                <Btn
-                  variant="secondary"
-                  className="text-xs h-8 px-3"
-                  disabled={togglingId === sp.specialistId}
-                  onClick={() => toggleActive(sp)}
-                >
-                  {sp.active === false ? t('org.spec_activate', 'Reactivate') : t('org.spec_deactivate', 'Deactivate')}
-                </Btn>
+                <div className="flex items-center gap-2">
+                  <Btn
+                    variant="secondary"
+                    className="text-xs h-8 px-3"
+                    disabled={togglingId === sp.specialistId || Boolean(sp.suspendedByPlatform)}
+                    onClick={() => resetPassword(sp)}
+                  >
+                    {t('orgp.reset_password', 'Reset password')}
+                  </Btn>
+                  <Btn
+                    variant="secondary"
+                    className="text-xs h-8 px-3"
+                    disabled={togglingId === sp.specialistId || Boolean(sp.suspendedByPlatform)}
+                    onClick={() => toggleActive(sp)}
+                  >
+                    {sp.active === false ? t('org.spec_activate', 'Reactivate') : t('org.spec_deactivate', 'Deactivate')}
+                  </Btn>
+                </div>
               </div>
             </Card>
           ))}
@@ -385,7 +418,10 @@ export default function OrgSpecialists() {
             )}
           </Field>
 
-          <Field label={t('org.spec_email_label', 'Specialist Email')}>
+          <Field
+            label={t('org.spec_email_label', 'Specialist Email')}
+            helper={t('orgp.email_helper', 'Their own email address. You cannot use your own.')}
+          >
             {(p) => (
               <input
                 {...p}
@@ -399,16 +435,9 @@ export default function OrgSpecialists() {
             )}
           </Field>
 
-          <Field label={t('org.temp_pass_label', 'Temporary Password')} helper={t('org.temp_pass_helper', 'Must be at least 8 characters')}>
-            {(p) => (
-              <PasswordInput
-                {...p}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-              />
-            )}
-          </Field>
+          <p className="text-xs text-ink-2 p-3 rounded-xl bg-sand/60 border border-line leading-relaxed">
+            {t('orgp.no_password_note', 'You do not choose a password. Rebound makes a one-time temporary password and shows it once; the specialist must replace it the first time they sign in.')}
+          </p>
 
           <Field label={t('org.pillar_label', 'Pillar & Discipline')}>
             {(p) => (
@@ -472,7 +501,7 @@ export default function OrgSpecialists() {
       <Dialog
         open={Boolean(createdSpecInfo)}
         onClose={() => setCreatedSpecInfo(null)}
-        title={t('org.created_title', 'Specialist Created Successfully')}
+        title={createdSpecInfo?.reset ? t('orgp.reset_title', 'New temporary password') : t('org.created_title', 'Specialist Created Successfully')}
       >
         <div className="space-y-4 pt-1">
           <div className="size-12 rounded-2xl bg-ok/10 text-ok flex items-center justify-center mx-auto mb-2">
@@ -480,9 +509,11 @@ export default function OrgSpecialists() {
           </div>
 
           <p className="text-center text-sm text-ink-2">
-            {t('org.created_desc', '{name} has been added as a {field} specialist under your organization.')
-              .replace('{name}', createdSpecInfo?.name ?? '')
-              .replace('{field}', createdSpecInfo?.field ?? '')}
+            {createdSpecInfo?.reset
+              ? t('orgp.reset_desc', 'A new one-time password was made for {name}.').replace('{name}', createdSpecInfo?.name ?? '')
+              : t('org.created_desc', '{name} has been added as a {field} specialist under your organization.')
+                  .replace('{name}', createdSpecInfo?.name ?? '')
+                  .replace('{field}', createdSpecInfo?.field ?? '')}
           </p>
 
           <div className="p-4 rounded-xl bg-paper border border-line space-y-3">
@@ -497,7 +528,7 @@ export default function OrgSpecialists() {
 
             <div>
               <span className="text-[12px] font-bold text-ink-2 block mb-1">
-                {t('org.temp_password_label', 'Temporary Password')}
+                {t('orgp.one_time_label', 'One-time temporary password')}
               </span>
               <div className="flex items-center justify-between gap-2 bg-white p-2.5 rounded-lg border border-line">
                 <span className="font-mono text-sm font-bold text-ink select-all">
@@ -519,13 +550,18 @@ export default function OrgSpecialists() {
                   )}
                 </button>
               </div>
+              {copyError && (
+                <p role="alert" className="text-xs font-semibold text-bad mt-1.5">
+                  {t('orgp.copy_failed', 'Could not copy automatically. Select the password and copy it by hand.')}
+                </p>
+              )}
             </div>
           </div>
 
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs leading-relaxed flex items-start gap-2">
             <Lock size={16} className="shrink-0 mt-0.5" />
             <span>
-              {t('org.creds_notice', 'Important: Please share this temporary password securely with the specialist. They can log in immediately at rebound.eg/login to manage their schedule and assigned clients.')}
+              {t('orgp.creds_notice', 'This password is shown once and cannot be looked up again. Give it to the specialist privately. They must replace it the first time they sign in, so you will never know their real password. You can assign members to them once they have.')}
             </span>
           </div>
 

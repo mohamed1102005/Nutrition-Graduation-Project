@@ -450,7 +450,8 @@ router.post('/register-org', validate(registerOrgSchema), (req, res) => {
     }
 
     const orgRes = db
-      .prepare('INSERT INTO organizations (name, type, invite_code, seat_limit) VALUES (?, ?, ?, ?)')
+      // Public sign-up is never trusted: the organization is 'pending' until a platform admin approves it.
+      .prepare("INSERT INTO organizations (name, type, invite_code, seat_limit, approval_status) VALUES (?, ?, ?, ?, 'pending')")
       .run(orgName, type, inviteCode, seatLimit)
     const orgId = Number(orgRes.lastInsertRowid)
 
@@ -491,12 +492,19 @@ router.post('/join', validate(joinSchema), (req, res) => {
   const code = String(inviteCode || '').trim().toUpperCase()
 
   const org = db
-    .prepare('SELECT id, name, type, logo_url, invite_code, seat_limit, status FROM organizations WHERE UPPER(invite_code) = ?')
+    .prepare('SELECT id, name, type, logo_url, invite_code, seat_limit, status, approval_status FROM organizations WHERE UPPER(invite_code) = ?')
     .get(code)
 
   if (!org) {
     return res.status(404).json({
       error: { code: 'ORGANIZATION_NOT_FOUND', message: 'Invalid organization invite code.' },
+    })
+  }
+
+  // Not vetted yet (or turned down): it has no members and sponsors nothing.
+  if (org.approval_status && org.approval_status !== 'approved') {
+    return res.status(403).json({
+      error: { code: 'ORGANIZATION_NOT_APPROVED', message: 'This organization is not accepting members yet. Please check back soon.' },
     })
   }
 

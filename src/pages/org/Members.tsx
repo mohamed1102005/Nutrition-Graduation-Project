@@ -15,11 +15,10 @@ import { Card, PageHead, Btn, Dialog, Field, inputCls, TableSkeleton, EmptyState
 import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
 
+// Names only: which care field a named member uses is not sent to the organization.
 interface AssignedSpecialist {
   specialistId: number
   name: string
-  type: string
-  field: 'Move' | 'Eat' | 'Recover'
 }
 
 interface OrgMember {
@@ -37,6 +36,9 @@ interface OrgSpecialist {
   email: string
   type: string
   field: 'Move' | 'Eat' | 'Recover'
+  active?: boolean
+  pendingFirstLogin?: boolean
+  suspendedByPlatform?: boolean
   activeClientCount: number
 }
 
@@ -125,17 +127,6 @@ export default function OrgMembers() {
     setAssigning(true)
 
     const specialist = specialists.find((s) => s.specialistId === Number(selectedSpecialistId))
-    const existingFieldSpec = assignDialogMember.assignedSpecialists.find(
-      (s) => s.field === specialist?.field
-    )
-
-    if (existingFieldSpec) {
-      setAssignError(
-        `This member already has a ${specialist?.field} specialist (${existingFieldSpec.name}). End that assignment first.`
-      )
-      setAssigning(false)
-      return
-    }
 
     try {
       await api.assignOrgMember(assignDialogMember.id, Number(selectedSpecialistId))
@@ -148,9 +139,8 @@ export default function OrgMembers() {
       loadData(searchQuery)
     } catch (err: any) {
       if (err?.code === 'FIELD_ALREADY_ASSIGNED') {
-        setAssignError(
-          `This member already has a ${specialist?.field || ''} specialist. End that assignment first.`
-        )
+        // The server checks the one-specialist-per-field rule; its message names who to end first.
+        setAssignError(err?.message || 'This member already has a specialist for this field. End that assignment first.')
       } else {
         setAssignError(err?.message || 'Failed to assign specialist.')
       }
@@ -197,19 +187,6 @@ export default function OrgMembers() {
       setRemoveError(err?.message || t('org.remove_failed', 'Could not remove this member.'))
     } finally {
       setRemoving(false)
-    }
-  }
-
-  const getFieldBadgeStyle = (field: string) => {
-    switch (field) {
-      case 'Move':
-        return 'bg-move-tint text-move border-move/20'
-      case 'Eat':
-        return 'bg-eat-tint text-eat border-eat/20'
-      case 'Recover':
-        return 'bg-recover-tint text-recover border-recover/20'
-      default:
-        return 'bg-sand text-ink border-line'
     }
   }
 
@@ -345,13 +322,9 @@ export default function OrgMembers() {
                           {member.assignedSpecialists.map((sp) => (
                             <span
                               key={sp.specialistId}
-                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${getFieldBadgeStyle(
-                                sp.field
-                              )}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border bg-sand text-ink border-line"
                             >
-                              <span>
-                                <strong className="font-bold">{sp.field}:</strong> {sp.name}
-                              </span>
+                              <span>{sp.name}</span>
                               <button
                                 type="button"
                                 onClick={() => setEndingTarget({ member, specialist: sp })}
@@ -435,13 +408,12 @@ export default function OrgMembers() {
               >
                 <option value="">{t('org.choose_spec_ph', 'Select an organization specialist...')}</option>
                 {specialists.map((sp) => {
-                  const alreadyAssigned = assignDialogMember?.assignedSpecialists.some(
-                    (a) => a.field === sp.field
-                  )
+                  const unavailable = sp.active === false || sp.pendingFirstLogin
                   return (
-                    <option key={sp.specialistId} value={sp.specialistId}>
+                    <option key={sp.specialistId} value={sp.specialistId} disabled={unavailable}>
                       {sp.name} — {sp.field} ({sp.type.replace('_', ' ')})
-                      {alreadyAssigned ? t('org.field_already_assigned', ' [Field already assigned]') : ''}
+                      {sp.pendingFirstLogin ? ` [${t('orgp.pending_first_login', 'Waiting for first sign-in')}]` : ''}
+                      {sp.active === false ? ` [${t('org.spec_inactive', 'Deactivated')}]` : ''}
                     </option>
                   )
                 })}
@@ -489,8 +461,7 @@ export default function OrgMembers() {
       >
         <div className="space-y-4 pt-1">
           <p className="text-sm text-ink-2">
-            {t('org.end_assign_desc', 'Are you sure you want to end the {field} assignment with {specialist} for {member}?')
-              .replace('{field}', endingTarget?.specialist.field ?? '')
+            {t('org.end_assign_desc', 'Are you sure you want to end the assignment with {specialist} for {member}?')
               .replace('{specialist}', endingTarget?.specialist.name ?? '')
               .replace('{member}', endingTarget?.member.name ?? '')}
           </p>

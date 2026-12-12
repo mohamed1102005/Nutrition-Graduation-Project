@@ -81,6 +81,11 @@ export function seedHistory(customDb = null) {
       targetDb
         .prepare(`UPDATE users SET created_at = ? WHERE id = ?`)
         .run(joinIso, m.id)
+      // The seat history (org_memberships) was written when the account was created: move the
+      // join date back with it so seat-day invoices cover the backdated months.
+      targetDb
+        .prepare(`UPDATE org_memberships SET joined_at = ? WHERE user_id = ? AND left_at IS NULL`)
+        .run(joinIso, m.id)
 
       targetDb
         .prepare(

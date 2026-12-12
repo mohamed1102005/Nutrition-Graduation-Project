@@ -6,6 +6,7 @@
 // It only touches rows that are still missing their records, so it is safe to run twice.
 
 import { addDays, previousMonthPeriod } from '../utils/time.js'
+import { computeSeatBilling } from '../services/seatDays.js'
 
 const METHODS = ['card', 'instapay', 'vodafone_cash', 'fawry']
 
@@ -60,14 +61,12 @@ export function backfillFinancials(db) {
 
   // 3. Monthly seat invoices for the last two full months, for organizations that had members.
   const orgs = db.prepare('SELECT id, seat_price_egp FROM organizations').all()
-  const seatsAt = db.prepare(
-    `SELECT COUNT(*) AS c FROM users WHERE organization_id = ? AND role = 'client' AND date(created_at) <= ?`
-  )
   const hasInvoice = db.prepare('SELECT 1 FROM org_invoices WHERE organization_id = ? AND period_start = ?')
   const insertInvoice = db.prepare(
     `INSERT INTO org_invoices
-       (organization_id, period_start, period_end, seats_billed, seat_price_egp, amount_egp, status, reference, issued_at, paid_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (organization_id, period_start, period_end, seats_billed, seat_price_egp, amount_egp, status, reference, issued_at, paid_at,
+        seat_days, days_in_period)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
   const lastMonth = previousMonthPeriod(today)
   const monthBefore = previousMonthPeriod(lastMonth.start)
@@ -76,19 +75,22 @@ export function backfillFinancials(db) {
     // so the demo shows both a paid and an unpaid state.
     for (const [period, paid] of [[monthBefore, true], [lastMonth, org.id % 2 === 0]]) {
       if (hasInvoice.get(org.id, period.start)) continue
-      const seats = seatsAt.get(org.id, period.end).c
-      if (seats === 0) continue
+      // Billed per seat-day from the org_memberships history (see services/orgBilling.js).
+      const calc = computeSeatBilling(db, org.id, period, org.seat_price_egp)
+      if (calc.seatDays === 0) continue
       insertInvoice.run(
         org.id,
         period.start,
         period.end,
-        seats,
+        calc.seatsBilled,
         org.seat_price_egp,
-        seats * org.seat_price_egp,
+        calc.amountEgp,
         paid ? 'paid' : 'issued',
         `INV-${org.id}-${period.start.slice(0, 7).replace('-', '')}`,
         `${addDays(period.end, 1)}T08:00:00Z`,
-        paid ? `${addDays(period.end, 3)}T09:00:00Z` : null
+        paid ? `${addDays(period.end, 3)}T09:00:00Z` : null,
+        calc.seatDays,
+        calc.daysInPeriod
       )
     }
   }

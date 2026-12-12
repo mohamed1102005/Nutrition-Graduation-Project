@@ -70,12 +70,16 @@ export interface OrganizationInfo {
   name: string
   type: 'company' | 'university' | 'gym' | 'other'
   logoUrl?: string | null
-  inviteCode?: string
+  inviteCode?: string | null
+  approvalStatus?: OrgApprovalStatus
+  reviewNote?: string | null
   seatLimit?: number
   seatsUsed?: number
   seatsRemaining?: number
   sponsored?: boolean
 }
+
+export type OrgApprovalStatus = 'pending' | 'approved' | 'rejected'
 
 export interface User {
   id: number
@@ -133,6 +137,9 @@ export interface AdminOrgSummary {
   name: string
   type: string
   status: 'active' | 'suspended'
+  approvalStatus: OrgApprovalStatus
+  reviewedAt?: string | null
+  reviewNote?: string | null
   seatLimit: number
   seatsUsed: number
   seatPriceEgp: number
@@ -285,6 +292,9 @@ export interface OrgInvoice {
   periodStart: string
   periodEnd: string
   seatsBilled: number
+  /** Seat-days used in the month and the days in it (null on invoices from before seat-day billing). */
+  seatDays?: number | null
+  daysInPeriod?: number | null
   seatPriceEgp: number
   amountEgp: number
   status: 'issued' | 'paid'
@@ -296,9 +306,23 @@ export interface OrgInvoice {
 export interface OrgBilling {
   organizationName: string
   status: 'active' | 'suspended'
+  approvalStatus?: OrgApprovalStatus
   seatPriceEgp: number
   seatLimit: number
   seatsUsed: number
+  calculation?: {
+    method: 'seat_days'
+    currentMonth: {
+      periodStart: string
+      periodEnd: string
+      daysInPeriod: number
+      daysElapsed: number
+      accruedSeatDays: number
+      projectedSeatDays: number
+      accruedEgp: number
+      projectedEgp: number
+    }
+  }
   monthlyRunRateEgp: number
   maxMonthlyEgp: number
   totals: { invoicedEgp: number; paidEgp: number; unpaidEgp: number }
@@ -881,7 +905,7 @@ export const api = {
     const query = q ? `?q=${encodeURIComponent(q)}` : ''
     return apiFetch<{
       organizations: AdminOrgSummary[]
-      totals: { organizations: number; seatsUsed: number; seatLimit: number; monthlyRunRateEgp: number; invoicedEgp: number; unpaidEgp: number }
+      totals: { organizations: number; pending?: number; seatsUsed: number; seatLimit: number; monthlyRunRateEgp: number; invoicedEgp: number; unpaidEgp: number }
     }>(`/admin/orgs${query}`)
   },
 
@@ -889,9 +913,10 @@ export const api = {
     return apiFetch<{
       organization: AdminOrgSummary & {
         inviteCode: string
-        membersWithSpecialist: number
-        membersWithoutSpecialist: number
-        activeMembersLast7Days: number
+        membersWithSpecialist: number | null
+        membersWithoutSpecialist: number | null
+        activeMembersLast7Days: number | null
+        suppressed?: boolean
         sessionsDelivered: number
         sessionsUpcoming: number
       }
@@ -902,6 +927,14 @@ export const api = {
 
   async updateAdminOrg(id: number | string, body: { seatLimit?: number; seatPriceEgp?: number; status?: 'active' | 'suspended' }) {
     return apiFetch<{ organization: AdminOrgSummary }>(`/admin/orgs/${id}`, { method: 'PATCH', body: JSON.stringify(body) })
+  },
+
+  async approveAdminOrg(id: number | string, note?: string) {
+    return apiFetch<{ organization: AdminOrgSummary }>(`/admin/orgs/${id}/approve`, { method: 'POST', body: JSON.stringify({ note }) })
+  },
+
+  async rejectAdminOrg(id: number | string, note?: string) {
+    return apiFetch<{ organization: AdminOrgSummary }>(`/admin/orgs/${id}/reject`, { method: 'POST', body: JSON.stringify({ note }) })
   },
 
   async createOrgInvoice(organizationId: number, periodStart?: string) {
@@ -1155,18 +1188,25 @@ export const api = {
     return apiFetch<{ specialists: any[] }>('/org/specialists')
   },
 
+  // No password: the server makes a one-time temporary one and returns it once.
   async createOrgSpecialist(body: {
     name: string
     email: string
-    password: string
     type: 'trainer' | 'nutritionist' | 'physical_therapist' | string
     bio?: string
     credentials?: string
   }) {
-    return apiFetch<{ specialist: any }>('/org/specialists', {
+    return apiFetch<{ specialist: any; temporaryPassword: string; mustChangePassword: boolean }>('/org/specialists', {
       method: 'POST',
       body: JSON.stringify(body),
     })
+  },
+
+  async resetOrgSpecialistPassword(specialistId: number) {
+    return apiFetch<{ specialistId: number; temporaryPassword: string; mustChangePassword: boolean }>(
+      `/org/specialists/${specialistId}/reset-password`,
+      { method: 'POST' }
+    )
   },
 
   async assignOrgMember(memberId: number, specialistId: number) {
@@ -1211,11 +1251,14 @@ export const api = {
       seatsUsed: number
       seatLimit: number
       seatsRemaining: number
-      membersWithAssignment: number
-      membersWithoutAssignment: number
-      activeMembersLast7Days: number
-      plansUpdatedLast7Days: number
-      assignmentsByField: { move: number; eat: number; recover: number }
+      // null = hidden because the group is under 5 people (see MIN_COHORT)
+      membersWithAssignment: number | null
+      membersWithoutAssignment: number | null
+      activeMembersLast7Days: number | null
+      plansUpdatedLast7Days: number | null
+      assignmentsByField: { move: number | null; eat: number | null; recover: number | null }
+      suppressed?: boolean
+      minCohort?: number
       stats: any
     }>('/org/stats')
   },

@@ -20,6 +20,10 @@ CREATE TABLE organizations (
   seat_limit  INTEGER NOT NULL CHECK (seat_limit >= 1),
   seat_price_egp INTEGER NOT NULL DEFAULT 250 CHECK (seat_price_egp >= 0),  -- monthly platform fee per used seat
   status      TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+  -- A self-registered organization is 'pending' until a platform admin approves it. Seeded ones are approved.
+  approval_status TEXT NOT NULL DEFAULT 'approved' CHECK (approval_status IN ('pending', 'approved', 'rejected')),
+  reviewed_at TEXT,
+  review_note TEXT,
   created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
@@ -94,7 +98,8 @@ CREATE TABLE specialists (
   credential_doc     TEXT,                   -- file name only (demo, no real upload)
   national_id        TEXT,                   -- Egyptian National ID or Passport Number
   syndicate_id       TEXT,                   -- Medical / Syndicate practice license registration ID
-  documents          TEXT                    -- JSON array of legal paper attachments
+  documents          TEXT,                   -- JSON array of legal paper attachments
+  org_deactivated    INTEGER NOT NULL DEFAULT 0  -- 1 when an org admin (not the platform) switched this specialist off
 );
 
 CREATE TABLE specialist_packages (
@@ -355,6 +360,8 @@ CREATE TABLE org_invoices (
   reference     TEXT NOT NULL,
   issued_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   paid_at       TEXT,
+  seat_days     INTEGER,                     -- seat-days used in the month (see services/orgBilling.js)
+  days_in_period INTEGER,
   UNIQUE (organization_id, period_start)
 );
 
@@ -477,3 +484,41 @@ CREATE INDEX idx_payments_created_at      ON payments (created_at, status);
 CREATE INDEX idx_package_purchases_client ON package_purchases (client_id, specialist_id, package_id);
 CREATE INDEX idx_org_invoices_org         ON org_invoices (organization_id, period_start);
 
+-- ---------------------------------------------------------------------
+-- Org seat history. Kept current by the triggers below whenever users.organization_id
+-- changes, and billed per seat-day (services/orgBilling.js). Also created at startup on
+-- databases made before it existed.
+-- ---------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS org_memberships (
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id         INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  joined_at       TEXT NOT NULL,
+  left_at         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_org_memberships_org  ON org_memberships (organization_id, joined_at);
+CREATE INDEX IF NOT EXISTS idx_org_memberships_user ON org_memberships (user_id, left_at);
+
+CREATE TRIGGER IF NOT EXISTS trg_org_membership_insert AFTER INSERT ON users
+WHEN NEW.organization_id IS NOT NULL AND NEW.role = 'client'
+BEGIN
+  INSERT INTO org_memberships (user_id, organization_id, joined_at)
+  VALUES (NEW.id, NEW.organization_id, NEW.created_at);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_org_membership_change AFTER UPDATE OF organization_id ON users
+WHEN NEW.role = 'client' AND IFNULL(OLD.organization_id, 0) != IFNULL(NEW.organization_id, 0)
+BEGIN
+  UPDATE org_memberships SET left_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE user_id = NEW.id AND left_at IS NULL;
+  INSERT INTO org_memberships (user_id, organization_id, joined_at)
+  SELECT NEW.id, NEW.organization_id, strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE NEW.organization_id IS NOT NULL;
+END;
+
+-- A change to a specialist's account status by anyone but the org route (the platform
+-- suspending or reinstating them) clears the "the org did this" flag; the org route sets it
+-- again right after its own write. This is how an org can never undo a platform suspension.
+CREATE TRIGGER IF NOT EXISTS trg_specialist_status_clears_org_flag AFTER UPDATE OF status ON users
+WHEN NEW.role = 'specialist'
+BEGIN
+  UPDATE specialists SET org_deactivated = 0 WHERE user_id = NEW.id;
+END;

@@ -6,6 +6,7 @@
 // Org admins NEVER receive health-related content or clinical details.
 
 import { Router } from 'express'
+import { randomInt } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import { z } from 'zod'
 import db from '../db/connection.js'
@@ -14,7 +15,7 @@ import { requireOrgAdmin } from '../middleware/requireOrgAdmin.js'
 import { validate } from '../middleware/validate.js'
 import { generateDefaultSlotsForSpecialist } from '../services/slots.js'
 import { notify } from '../services/notify.js'
-import { listOrgInvoices } from '../services/orgBilling.js'
+import { listOrgInvoices, currentMonthEstimate } from '../services/orgBilling.js'
 import { cancelBookingWithRefund } from '../services/payments.js'
 import { cancelUpcomingForSpecialist } from '../services/bookingLifecycle.js'
 import { MIN_COHORT } from '../analytics/privacy.js'
@@ -22,8 +23,35 @@ import { generateInviteCode } from './auth.js'
 
 const router = Router()
 
+// A specialist account the org admin created has a temporary password and must set its own
+// at first login. WP-A (auth) owns the forced-change screen; this guard only makes sure the
+// column exists on a database that predates it (there are no migrations).
+if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'must_change_password')) {
+  db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0')
+}
+
 // All org routes require authentication and org_admin role scoped by req.orgId
 router.use(requireAuth, requireOrgAdmin)
+
+// An organization nobody at the platform has vetted yet (or one that was turned down) can read
+// its own pages but change nothing: no specialists, assignments or invite-code changes. It has
+// no members either, because /auth/join refuses a code that is not approved.
+router.use((req, res, next) => {
+  const org = db.prepare('SELECT approval_status FROM organizations WHERE id = ?').get(req.orgId)
+  req.orgApproval = org?.approval_status ?? 'approved'
+  if (req.method !== 'GET' && req.orgApproval !== 'approved') {
+    const rejected = req.orgApproval === 'rejected'
+    return res.status(403).json({
+      error: {
+        code: rejected ? 'ORGANIZATION_REJECTED' : 'ORGANIZATION_PENDING',
+        message: rejected
+          ? 'This organization registration was not approved.'
+          : 'This organization is waiting for approval by the Rebound team. You can do this once it is approved.',
+      },
+    })
+  }
+  next()
+})
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -34,6 +62,28 @@ export function mapTypeToField(type) {
   return type
 }
 
+
+// 12 characters, no look-alikes (0/O, 1/l/I). Generated here so no human ever picks it.
+const TEMP_PASSWORD_CHARS = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+function generateTemporaryPassword() {
+  let out = ''
+  for (let i = 0; i < 12; i++) out += TEMP_PASSWORD_CHARS[randomInt(TEMP_PASSWORD_CHARS.length)]
+  return out
+}
+
+/** admin+tag@gmail.com, A.dmin@gmail.com and ADMIN@gmail.com are one mailbox. */
+function canonicalEmail(email) {
+  let [local, domain = ''] = String(email).trim().toLowerCase().split('@')
+  local = local.split('+')[0]
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    local = local.replace(/\./g, '')
+    domain = 'gmail.com'
+  }
+  return `${local}@${domain}`
+}
+
+/** Hide a count that is small enough to point at one or two people (but keep a true zero). */
+const hideSmall = (n) => (n > 0 && n < MIN_COHORT ? null : n)
 
 /** Cancel the member's confirmed upcoming sessions with one specialist. Returns how many. */
 function cancelMemberSessionsWith(clientId, specialistId) {
@@ -52,10 +102,11 @@ function cancelMemberSessionsWith(clientId, specialistId) {
 
 // ── Validation Schemas ──────────────────────────────────────────────────────
 
+// There is deliberately no password field: the server generates a temporary one, so the org
+// admin never chooses (and later knows) the password of an account that can read clinical data.
 const createSpecialistSchema = z.object({
   name: z.string().trim().min(1, 'Name is required.'),
   email: z.string().trim().email('Valid email address required.'),
-  password: z.string().min(8, 'Password must be at least 8 characters long.'),
   type: z.enum(['trainer', 'nutritionist', 'physical_therapist']),
   bio: z.string().trim().optional(),
   credentials: z.string().trim().optional(),
@@ -74,7 +125,7 @@ const createAssignmentSchema = z.object({
  */
 router.get('/info', (req, res) => {
   const org = db
-    .prepare('SELECT id, name, type, logo_url, invite_code, seat_limit FROM organizations WHERE id = ?')
+    .prepare('SELECT id, name, type, logo_url, invite_code, seat_limit, approval_status, review_note FROM organizations WHERE id = ?')
     .get(req.orgId)
 
   if (!org) {
@@ -94,7 +145,10 @@ router.get('/info', (req, res) => {
     name: org.name,
     type: org.type,
     logoUrl: org.logo_url || null,
-    inviteCode: org.invite_code,
+    // A code that members cannot use yet is not shown.
+    inviteCode: org.approval_status === 'approved' ? org.invite_code : null,
+    approvalStatus: org.approval_status,
+    reviewNote: org.approval_status === 'rejected' ? org.review_note || null : null,
     seatLimit: org.seat_limit,
     seatsUsed,
     seatsRemaining,
@@ -131,12 +185,12 @@ router.get('/members', (req, res) => {
   sql += ` ORDER BY name ASC`
   const memberRows = db.prepare(sql).all(...params)
 
-  // Fetch active assigned specialists for all members in one lookup or per member
+  // Names only. The care field (Move / Eat / Recover) of a named member's specialist would
+  // say what that person is being treated for, so it is not sent.
   const getSpecialistsStmt = db.prepare(`
-    SELECT 
+    SELECT
       s.user_id AS specialistId,
-      u.name,
-      s.type
+      u.name
     FROM care_team ct
     JOIN specialists s ON s.user_id = ct.specialist_id
     JOIN users u ON u.id = s.user_id
@@ -149,8 +203,6 @@ router.get('/members', (req, res) => {
     const assignedSpecialists = spRows.map((sp) => ({
       specialistId: sp.specialistId,
       name: sp.name,
-      type: sp.type,
-      field: mapTypeToField(sp.type),
     }))
 
     return {
@@ -181,6 +233,8 @@ router.get('/specialists', (req, res) => {
       u.name,
       u.email,
       u.status,
+      u.must_change_password AS pendingFirstLogin,
+      s.org_deactivated AS orgDeactivated,
       s.type,
       s.bio,
       s.credentials
@@ -208,6 +262,10 @@ router.get('/specialists', (req, res) => {
       bio: s.bio || null,
       credentials: s.credentials || null,
       active: s.status === 'active',
+      // Switched off by the platform (not by this organization): only the platform can lift it.
+      suspendedByPlatform: s.status !== 'active' && !s.orgDeactivated,
+      // Still on the temporary password: has not signed in and chosen their own yet.
+      pendingFirstLogin: Boolean(s.pendingFirstLogin),
       activeClientCount: countRow?.count ?? 0,
     }
   })
@@ -222,9 +280,31 @@ router.get('/specialists', (req, res) => {
 /**
  * POST /api/org/specialists
  * Creates an organization-specific specialist. Auto-approves and generates bookable weekday slots.
+ *
+ * An org specialist can open the clinical record of every member assigned to them, and an org
+ * admin must never see that. So the admin does not pick the password: the server makes a
+ * one-time temporary one, returns it once, and the account is flagged must_change_password so
+ * the specialist has to replace it at first sign-in. Until they do, no member can be assigned.
  */
 router.post('/specialists', validate(createSpecialistSchema), (req, res) => {
-  const { name, email, password, type, bio, credentials } = req.body
+  const { name, email, type, bio, credentials } = req.body
+
+  // An admin must not give themselves a specialist account (the same mailbox in disguise
+  // included: admin+x@..., or the same Gmail address with dots moved).
+  const adminEmails = db
+    .prepare("SELECT email FROM users WHERE organization_id = ? AND role = 'org_admin'")
+    .all(req.orgId)
+    .map((r) => canonicalEmail(r.email))
+  adminEmails.push(canonicalEmail(req.user.email))
+  if (adminEmails.includes(canonicalEmail(email))) {
+    return res.status(400).json({
+      error: {
+        code: 'SPECIALIST_EMAIL_IS_ADMIN',
+        message: 'A specialist needs their own email address. You cannot use your own.',
+        fields: { email: 'Use the specialist\'s own email' },
+      },
+    })
+  }
 
   const existing = db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(email)
   if (existing) {
@@ -237,11 +317,14 @@ router.post('/specialists', validate(createSpecialistSchema), (req, res) => {
     })
   }
 
-  const passwordHash = bcrypt.hashSync(password, 10)
+  const temporaryPassword = generateTemporaryPassword()
+  const passwordHash = bcrypt.hashSync(temporaryPassword, 10)
 
   const createSpecialistTx = db.transaction(() => {
     const userResult = db
-      .prepare('INSERT INTO users (name, email, password_hash, role, organization_id) VALUES (?, ?, ?, ?, ?)')
+      .prepare(
+        'INSERT INTO users (name, email, password_hash, role, organization_id, must_change_password) VALUES (?, ?, ?, ?, ?, 1)'
+      )
       .run(name, email, passwordHash, 'specialist', req.orgId)
     const userId = Number(userResult.lastInsertRowid)
 
@@ -278,9 +361,66 @@ router.post('/specialists', validate(createSpecialistSchema), (req, res) => {
         credentials: credentials || 'Certified Specialist',
         approvalStatus: 'approved',
         activeClientCount: 0,
+        pendingFirstLogin: true,
       },
+      // Shown once, never stored in plain text and never returned again.
+      temporaryPassword,
+      mustChangePassword: true,
     },
   })
+})
+
+/**
+ * POST /api/org/specialists/:id/reset-password
+ * Gives a specialist a new one-time temporary password (they forgot theirs). Same rules as
+ * creation: the specialist must change it at next sign-in. Refused while the specialist has
+ * members assigned, because whoever holds a fresh password could open those members' records;
+ * end the assignments first.
+ */
+router.post('/specialists/:id/reset-password', (req, res) => {
+  const specialistId = Number(req.params.id)
+  const specialist = db
+    .prepare('SELECT user_id, organization_id FROM specialists WHERE user_id = ?')
+    .get(specialistId)
+  if (!specialist || specialist.organization_id !== req.orgId) {
+    return res.status(404).json({
+      error: { code: 'SPECIALIST_NOT_FOUND', message: 'Specialist not found in your organization.' },
+    })
+  }
+
+  const clients = db
+    .prepare("SELECT COUNT(*) AS c FROM care_team WHERE specialist_id = ? AND status = 'active'")
+    .get(specialistId).c
+  if (clients > 0) {
+    return res.status(409).json({
+      error: {
+        code: 'SPECIALIST_HAS_CLIENTS',
+        message:
+          'This specialist has members assigned. End those assignments before resetting the password, so a password you can see never opens a member\'s record.',
+      },
+    })
+  }
+
+  const temporaryPassword = generateTemporaryPassword()
+  db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(
+    bcrypt.hashSync(temporaryPassword, 10),
+    specialistId
+  )
+
+  // Leave a trail: the platform team is told every time an org resets a clinician's password.
+  const target = db.prepare('SELECT name FROM users WHERE id = ?').get(specialistId)
+  const org = db.prepare('SELECT name FROM organizations WHERE id = ?').get(req.orgId)
+  for (const a of db.prepare("SELECT id FROM users WHERE role = 'admin' AND status = 'active'").all()) {
+    notify(
+      a.id,
+      'org_specialist_password_reset',
+      'An organization reset a specialist password',
+      `${org?.name} (${req.user.name}) reset the password of ${target?.name}.`,
+      `/app/orgs/${req.orgId}`
+    )
+  }
+
+  res.json({ data: { specialistId, temporaryPassword, mustChangePassword: true } })
 })
 
 /**
@@ -306,7 +446,7 @@ router.post('/assignments', validate(createAssignmentSchema), (req, res) => {
   // 2. Verify specialist belongs to req.orgId
   const specialist = db
     .prepare(`
-      SELECT s.user_id, s.organization_id, s.type, u.name, u.status
+      SELECT s.user_id, s.organization_id, s.type, u.name, u.status, u.must_change_password
       FROM specialists s
       JOIN users u ON u.id = s.user_id
       WHERE s.user_id = ?
@@ -322,6 +462,17 @@ router.post('/assignments', validate(createAssignmentSchema), (req, res) => {
   if (specialist.status !== 'active') {
     return res.status(409).json({
       error: { code: 'SPECIALIST_INACTIVE', message: 'This specialist is deactivated. Reactivate them before assigning members.' },
+    })
+  }
+
+  // A specialist still on the temporary password has not taken over their own account yet.
+  // Until they have, nobody's records are put behind a password the org admin handed out.
+  if (specialist.must_change_password) {
+    return res.status(409).json({
+      error: {
+        code: 'SPECIALIST_NOT_ACTIVATED',
+        message: `${specialist.name} has not signed in and set their own password yet. You can assign members once they have.`,
+      },
     })
   }
 
@@ -591,12 +742,19 @@ router.post('/seat-request', validate(seatRequestSchema), (req, res) => {
  * POST /api/org/specialists/:id/deactivate  |  /activate
  * Stops (or resumes) an organization specialist. Deactivating cancels their upcoming
  * sessions, ends their assignments and hides them from bookings.
+ *
+ * Only the organization's own deactivation can be undone here. A specialist the platform
+ * suspended (for conduct, say) stays suspended: specialists.org_deactivated is set only by this
+ * route, and a database trigger clears it whenever anyone else touches users.status.
  */
 for (const action of ['deactivate', 'activate']) {
   router.post(`/specialists/:id/${action}`, (req, res) => {
     const specialistId = Number(req.params.id)
     const specialist = db
-      .prepare('SELECT user_id, organization_id FROM specialists WHERE user_id = ?')
+      .prepare(
+        `SELECT s.user_id, s.organization_id, s.org_deactivated, u.status
+         FROM specialists s JOIN users u ON u.id = s.user_id WHERE s.user_id = ?`
+      )
       .get(specialistId)
     if (!specialist || specialist.organization_id !== req.orgId) {
       return res.status(404).json({
@@ -604,21 +762,37 @@ for (const action of ['deactivate', 'activate']) {
       })
     }
 
+    const suspended = specialist.status !== 'active'
+    if (suspended && !specialist.org_deactivated) {
+      return res.status(409).json({
+        error: {
+          code: 'SUSPENDED_BY_PLATFORM',
+          message: 'The Rebound team suspended this specialist. Only the Rebound team can lift that; contact support.',
+        },
+      })
+    }
+
     let cancelledSessions = 0
     if (action === 'deactivate') {
-      db.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").run(specialistId)
-      cancelledSessions = cancelUpcomingForSpecialist(specialistId, 'is no longer available')
-      const linked = db
-        .prepare("SELECT client_id FROM care_team WHERE specialist_id = ? AND status = 'active'")
-        .all(specialistId)
-      db.prepare(
-        `UPDATE care_team SET status = 'ended', ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-         WHERE specialist_id = ? AND status = 'active'`
-      ).run(specialistId)
-      for (const l of linked) {
-        notify(l.client_id, 'assignment_ended', 'A specialist was unassigned', 'Your organization will assign you someone new.', '/app/my-specialists')
+      if (!suspended) {
+        db.transaction(() => {
+          db.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").run(specialistId)
+          // After the status write: the trigger clears this flag on every status change.
+          db.prepare('UPDATE specialists SET org_deactivated = 1 WHERE user_id = ?').run(specialistId)
+        })()
+        cancelledSessions = cancelUpcomingForSpecialist(specialistId, 'is no longer available')
+        const linked = db
+          .prepare("SELECT client_id FROM care_team WHERE specialist_id = ? AND status = 'active'")
+          .all(specialistId)
+        db.prepare(
+          `UPDATE care_team SET status = 'ended', ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+           WHERE specialist_id = ? AND status = 'active'`
+        ).run(specialistId)
+        for (const l of linked) {
+          notify(l.client_id, 'assignment_ended', 'A specialist was unassigned', 'Your organization will assign you someone new.', '/app/my-specialists')
+        }
       }
-    } else {
+    } else if (suspended) {
       db.prepare("UPDATE users SET status = 'active' WHERE id = ?").run(specialistId)
     }
 
@@ -633,7 +807,7 @@ for (const action of ['deactivate', 'activate']) {
  */
 router.get('/billing', (req, res) => {
   const org = db
-    .prepare('SELECT name, seat_limit, seat_price_egp, status FROM organizations WHERE id = ?')
+    .prepare('SELECT name, seat_limit, seat_price_egp, status, approval_status FROM organizations WHERE id = ?')
     .get(req.orgId)
   if (!org) {
     return res.status(404).json({ error: { code: 'ORGANIZATION_NOT_FOUND', message: 'Organization not found.' } })
@@ -663,6 +837,8 @@ router.get('/billing', (req, res) => {
     periodStart: i.period_start,
     periodEnd: i.period_end,
     seatsBilled: i.seats_billed,
+    seatDays: i.seat_days ?? null,
+    daysInPeriod: i.days_in_period ?? null,
     seatPriceEgp: i.seat_price_egp,
     amountEgp: i.amount_egp,
     status: i.status,
@@ -679,9 +855,15 @@ router.get('/billing', (req, res) => {
     data: {
       organizationName: org.name,
       status: org.status,
+      approvalStatus: org.approval_status,
       seatPriceEgp: org.seat_price_egp,
       seatLimit: org.seat_limit,
       seatsUsed,
+      // How the bill is worked out, and where this month stands (seat-days, not head count).
+      calculation: {
+        method: 'seat_days',
+        currentMonth: currentMonthEstimate(req.orgId, org.seat_price_egp, seatsUsed),
+      },
       monthlyRunRateEgp: runRate,
       maxMonthlyEgp: org.seat_limit * org.seat_price_egp,
       totals: {
@@ -784,16 +966,28 @@ router.get('/stats', (req, res) => {
     else if (row.type === 'physical_therapist') assignmentsByField.recover = row.count
   }
 
+  // Anything under MIN_COHORT members is too few to say anything about without pointing at a
+  // person (one active member, one plan, one physical-therapy assignment). Same rule as
+  // /billing and the analytics. Seat counts are billing facts, not behaviour, and stay.
+  const smallCohort = totalMembers < MIN_COHORT
+  const assignmentsHidden = smallCohort || hideSmall(membersWithAssignment) === null
   const stats = {
     totalMembers,
     seatsUsed,
     seatLimit,
     seatsRemaining,
-    membersWithAssignment,
-    membersWithoutAssignment,
-    activeMembersLast7Days,
-    plansUpdatedLast7Days,
-    assignmentsByField,
+    // Shown together or not at all: either one alone gives the other away.
+    membersWithAssignment: assignmentsHidden ? null : membersWithAssignment,
+    membersWithoutAssignment: assignmentsHidden || hideSmall(membersWithoutAssignment) === null ? null : membersWithoutAssignment,
+    activeMembersLast7Days: smallCohort ? null : hideSmall(activeMembersLast7Days),
+    plansUpdatedLast7Days: smallCohort ? null : hideSmall(plansUpdatedLast7Days),
+    assignmentsByField: {
+      move: smallCohort ? null : hideSmall(assignmentsByField.move),
+      eat: smallCohort ? null : hideSmall(assignmentsByField.eat),
+      recover: smallCohort ? null : hideSmall(assignmentsByField.recover),
+    },
+    suppressed: smallCohort,
+    minCohort: MIN_COHORT,
   }
 
   res.json({

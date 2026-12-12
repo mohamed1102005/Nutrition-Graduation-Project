@@ -118,6 +118,16 @@ async function run() {
     const createdOrgCode = regOrgData.data.organization.inviteCode
     const lowercaseCode = createdOrgCode.toLowerCase()
 
+    // A self-registered organization is pending: its code accepts nobody until a platform admin approves it.
+    const pendingJoin = await fetch(`${baseUrl}/auth/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inviteCode: createdOrgCode, name: 'Too Early', email: `early.${ts}@techuni.edu`, password: 'Password123!' }),
+    })
+    assert.strictEqual(pendingJoin.status, 403, 'Join to a pending organization must be refused')
+    assert.strictEqual((await pendingJoin.json()).error.code, 'ORGANIZATION_NOT_APPROVED')
+    db.prepare("UPDATE organizations SET approval_status = 'approved' WHERE invite_code = ?").run(createdOrgCode)
+
     const joinRes = await fetch(`${baseUrl}/auth/join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -187,6 +197,7 @@ async function run() {
     assert.strictEqual(tinyOrgRes.status, 201)
     const tinyOrgData = await tinyOrgRes.json()
     const tinyCode = tinyOrgData.data.organization.inviteCode
+    db.prepare("UPDATE organizations SET approval_status = 'approved' WHERE invite_code = ?").run(tinyCode) // platform approval
 
     // First member joins -> uses 1 / 1 seat
     const join1Res = await fetch(`${baseUrl}/auth/join`, {

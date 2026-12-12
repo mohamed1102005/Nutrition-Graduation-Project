@@ -21,6 +21,7 @@ import { cancelUpcomingForSpecialist } from '../services/bookingLifecycle.js'
 import { replaceUnavailableSpecialist } from '../services/careTeam.js'
 import { generateDefaultSlotsForSpecialist } from '../services/slots.js'
 import { mapTypeToField } from './org.js'
+import { MIN_COHORT } from '../analytics/privacy.js'
 
 const router = Router()
 
@@ -574,7 +575,7 @@ router.patch('/specialists/:id/approval', validate(updateApprovalSchema), (req, 
 // ── Organizations ────────────────────────────────────────────────────────────
 
 const ORG_SUMMARY_SQL = `
-  SELECT o.id, o.name, o.type, o.status, o.seat_limit, o.seat_price_egp, o.invite_code, o.created_at,
+  SELECT o.id, o.name, o.type, o.status, o.approval_status, o.reviewed_at, o.review_note, o.seat_limit, o.seat_price_egp, o.invite_code, o.created_at,
     (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id AND u.role = 'client') AS seats_used,
     (SELECT COUNT(*) FROM specialists s WHERE s.organization_id = o.id) AS specialist_count,
     (SELECT COALESCE(SUM(amount_egp), 0) FROM org_invoices i WHERE i.organization_id = o.id) AS invoiced_egp,
@@ -589,6 +590,9 @@ function shapeOrg(o) {
     name: o.name,
     type: o.type,
     status: o.status,
+    approvalStatus: o.approval_status,
+    reviewedAt: o.reviewed_at,
+    reviewNote: o.review_note,
     seatLimit: o.seat_limit,
     seatsUsed: o.seats_used,
     seatPriceEgp: o.seat_price_egp,
@@ -608,7 +612,9 @@ function shapeOrg(o) {
  */
 router.get('/orgs', (req, res) => {
   const q = req.query.q?.trim().toLowerCase()
-  let rows = db.prepare(`${ORG_SUMMARY_SQL} ORDER BY o.created_at DESC`).all().map(shapeOrg)
+  let rows = db.prepare(`${ORG_SUMMARY_SQL} ORDER BY (o.approval_status = 'pending') DESC, o.created_at DESC`).all().map(shapeOrg)
+  const approval = String(req.query.approval || '')
+  if (['pending', 'approved', 'rejected'].includes(approval)) rows = rows.filter((o) => o.approvalStatus === approval)
   if (q) {
     rows = rows.filter((o) => o.name.toLowerCase().includes(q) || (o.adminEmail || '').toLowerCase().includes(q))
   }
@@ -617,6 +623,7 @@ router.get('/orgs', (req, res) => {
       organizations: rows,
       totals: {
         organizations: rows.length,
+        pending: rows.filter((o) => o.approvalStatus === 'pending').length,
         seatsUsed: rows.reduce((a, o) => a + o.seatsUsed, 0),
         seatLimit: rows.reduce((a, o) => a + o.seatLimit, 0),
         monthlyRunRateEgp: rows.reduce((a, o) => a + o.monthlyRunRateEgp, 0),
@@ -662,6 +669,8 @@ router.get('/orgs/:id', (req, res) => {
     id
   )
 
+  const small = row.seats_used < MIN_COHORT
+
   const specialists = db
     .prepare(
       `SELECT s.user_id, u.name, s.type,
@@ -683,9 +692,11 @@ router.get('/orgs/:id', (req, res) => {
       organization: {
         ...shapeOrg(row),
         inviteCode: row.invite_code,
-        membersWithSpecialist,
-        membersWithoutSpecialist: Math.max(0, row.seats_used - membersWithSpecialist),
-        activeMembersLast7Days: activeMembers,
+        // Same MIN_COHORT rule as everywhere else, even though a platform admin can see names.
+        membersWithSpecialist: small ? null : membersWithSpecialist,
+        membersWithoutSpecialist: small ? null : Math.max(0, row.seats_used - membersWithSpecialist),
+        activeMembersLast7Days: small ? null : activeMembers,
+        suppressed: small,
         sessionsDelivered,
         sessionsUpcoming,
       },
@@ -695,6 +706,8 @@ router.get('/orgs/:id', (req, res) => {
         periodStart: i.period_start,
         periodEnd: i.period_end,
         seatsBilled: i.seats_billed,
+        seatDays: i.seat_days ?? null,
+        daysInPeriod: i.days_in_period ?? null,
         seatPriceEgp: i.seat_price_egp,
         amountEgp: i.amount_egp,
         status: i.status,
@@ -747,5 +760,49 @@ router.patch('/orgs/:id', validate(updateOrgSchema), (req, res) => {
 
   res.json({ data: { organization: shapeOrg(db.prepare(`${ORG_SUMMARY_SQL} WHERE o.id = ?`).get(id)) } })
 })
+
+const reviewOrgSchema = z.object({ note: z.string().trim().max(500).optional() })
+
+/**
+ * POST /api/admin/orgs/:id/approve  |  /reject
+ * A self-registered organization starts 'pending': it has no invite code members can use and
+ * nothing is sponsored. Approving lets members join; rejecting keeps it closed. Only a pending
+ * organization can be rejected (a live one has members: suspend it instead).
+ */
+for (const action of ['approve', 'reject']) {
+  router.post(`/orgs/:id/${action}`, validate(reviewOrgSchema), (req, res) => {
+    const id = Number(req.params.id)
+    const org = db.prepare('SELECT id, name, approval_status FROM organizations WHERE id = ?').get(id)
+    if (!org) return notFound(res, 'Organization not found.')
+
+    if (action === 'reject' && org.approval_status !== 'pending') {
+      return res.status(409).json({
+        error: { code: 'ORG_NOT_PENDING', message: 'Only an organization waiting for approval can be rejected. Suspend a live one instead.' },
+      })
+    }
+    if (action === 'approve' && org.approval_status === 'approved') {
+      return res.status(409).json({ error: { code: 'ORG_ALREADY_APPROVED', message: 'This organization is already approved.' } })
+    }
+
+    const next = action === 'approve' ? 'approved' : 'rejected'
+    db.prepare(
+      "UPDATE organizations SET approval_status = ?, reviewed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), review_note = ? WHERE id = ?"
+    ).run(next, req.body.note || null, id)
+
+    for (const a of db.prepare("SELECT id FROM users WHERE organization_id = ? AND role = 'org_admin'").all(id)) {
+      notify(
+        a.id,
+        action === 'approve' ? 'org_approved' : 'org_rejected',
+        action === 'approve' ? 'Your organization was approved' : 'Your organization was not approved',
+        action === 'approve'
+          ? `${org.name} is approved. Share your invite code so members can join, and add your specialists.`
+          : `${org.name} was not approved.${req.body.note ? ` Reason: ${req.body.note}` : ''}`,
+        '/app/org'
+      )
+    }
+
+    res.json({ data: { organization: shapeOrg(db.prepare(`${ORG_SUMMARY_SQL} WHERE o.id = ?`).get(id)) } })
+  })
+}
 
 export default router
