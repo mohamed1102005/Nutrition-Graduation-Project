@@ -526,13 +526,13 @@ export default function Checkout() {
                         </Field>
                         <Field label={t('checkout.card_number', 'Card Number')} error={err.num}>
                           {(p) => (
-                            <input {...p} autoComplete="cc-number" inputMode="numeric" placeholder="•••• •••• •••• ••••" className={`${inputCls} num`} value={f.num} onChange={(e) => setF({ ...f, num: e.target.value.replace(/\D/g, '').slice(0, 16) })} />
+                            <input {...p} autoComplete="cc-number" inputMode="numeric" placeholder="•••• •••• •••• ••••" className={`${inputCls} num`} value={f.num} onChange={(e) => setF({ ...f, num: e.target.value.replace(/\D/g, '').slice(0, 16).replace(/(\d{4})(?=\d)/g, '$1 ') })} />
                           )}
                         </Field>
                         <div className="grid grid-cols-2 gap-4">
                           <Field label={t('checkout.exp_date', 'Expiration Date')} error={err.exp} helper="MM/YY">
                             {(p) => (
-                              <input {...p} autoComplete="cc-exp" inputMode="numeric" placeholder="08/28" className={`${inputCls} num`} value={f.exp} onChange={(e) => setF({ ...f, exp: e.target.value.slice(0, 5) })} />
+                              <input {...p} autoComplete="cc-exp" inputMode="numeric" placeholder="08/28" className={`${inputCls} num`} value={f.exp} onChange={(e) => { const d = e.target.value.replace(/\D/g, '').slice(0, 4); setF({ ...f, exp: d.length > 2 ? `${d.slice(0, 2)}/${d.slice(2)}` : d }) }} />
                             )}
                           </Field>
                           <Field label={t('checkout.cvc', 'Security Code (CVC)')} error={err.cvc}>

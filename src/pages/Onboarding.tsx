@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, CircleCheck, TriangleAlert, OctagonAlert, Dumbbe
 import { Btn, Chip, Field, inputCls, SafetyCallout, Wordmark, Card, SVC, LanguageToggle } from '../ui'
 import { api, getStoredUser } from '../api'
 import { useLanguage } from '../context/LanguageContext'
+import { useAuth } from '../components/auth/AuthContext'
 
 const goalMap: Record<string, string> = {
   'Lose fat': 'lose_fat',
@@ -167,6 +168,7 @@ function Segment({ options, value, onChange, label }: { options: SegmentOption[]
 export default function Onboarding() {
   const nav = useNavigate()
   const { t } = useLanguage()
+  const auth = useAuth()
   const [step, setStep] = useState(0)
   const [saved, setSaved] = useState(false)
   // Nothing is pre-filled: whatever lands in the profile is what the client actually answered.
@@ -369,6 +371,8 @@ export default function Onboarding() {
       return setErr({ general: completionErr?.message || t('onboarding.finish_failed', 'We could not finish setting up your profile. Please try again.') })
     }
     setBusy(false)
+    // The route guard keeps the user it verified; tell it onboarding is done or it bounces back here.
+    auth.setUser({ ...auth.user, onboardingCompleted: true })
     if (chosenPlan) return nav('/app/bookings/checkout', { state: { plan: chosenPlan } })
     // Nobody browses for specialists: org members are assigned by their organization, everyone
     // else is matched by the platform once they have a plan.
