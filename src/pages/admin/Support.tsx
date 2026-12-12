@@ -17,12 +17,14 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react'
-import { Btn, Card, Chip, Gate, inputCls, PageHead, Skeleton } from '../../ui'
+import { Btn, Card, Dialog, Gate, inputCls, PageHead, Skeleton } from '../../ui'
 import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
 
+type QuickAction = 'suspend_user' | 'cancel_booking' | 'flag_refund' | 'reassign_specialist'
+
 export default function AdminSupport() {
-  const { t, isRtl, lang } = useLanguage()
+  const { t, isRtl } = useLanguage()
 
   const [loading, setLoading] = useState(true)
   const [tickets, setTickets] = useState<any[]>([])
@@ -49,6 +51,9 @@ export default function AdminSupport() {
   const [isInternalNote, setIsInternalNote] = useState(false)
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const [actionLoading, setActionLoading] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  // The quick action waiting for the admin's yes (replaces the browser's window.confirm).
+  const [pendingAction, setPendingAction] = useState<QuickAction | null>(null)
 
   const loadTickets = async () => {
     setLoading(true)
@@ -76,6 +81,7 @@ export default function AdminSupport() {
     setSelectedTicketId(id)
     setLoadingDetail(true)
     setActionSuccess(null)
+    setActionError(null)
     try {
       const res = await api.getSupportTicket(id)
       setSelectedTicket(res.ticket)
@@ -110,7 +116,7 @@ export default function AdminSupport() {
     try {
       const res = await api.updateAdminSupportTicket(selectedTicketId, { status: newStatus })
       setSelectedTicket(res.ticket)
-      setActionSuccess(`Status updated to ${newStatus}`)
+      setActionSuccess(t('wpe.status_updated', 'Status updated to {status}').replace('{status}', newStatus.replace('_', ' ')))
       loadTickets()
     } catch (err) {
       console.error('Failed to update status:', err)
@@ -119,26 +125,28 @@ export default function AdminSupport() {
     }
   }
 
-  const handleTriggerAction = async (action: 'suspend_user' | 'cancel_booking' | 'flag_refund' | 'reassign_specialist') => {
-    if (!selectedTicketId) return
-    const confirmMsg =
-      action === 'reassign_specialist'
-        ? 'Uphold this complaint? The client gets a different specialist in the same field, upcoming sessions with the current one are cancelled and refunded, and this ticket is resolved.'
-        : action === 'suspend_user'
-        ? 'Are you sure you want to suspend this user account?'
-        : action === 'cancel_booking'
-        ? 'Are you sure you want to cancel this booking and free the slot?'
-        : 'Approve refund request for finance reconciliation?'
-    if (!window.confirm(confirmMsg)) return
+  const confirmText = (action: QuickAction) =>
+    action === 'reassign_specialist'
+      ? t('wpe.confirm_reassign', 'Uphold this complaint? The client gets a different specialist in the same field, upcoming sessions with the current one are cancelled and refunded, and this ticket is resolved.')
+      : action === 'suspend_user'
+      ? t('wpe.confirm_suspend', 'Suspend this user account? A specialist\'s upcoming sessions are cancelled and refunded.')
+      : action === 'cancel_booking'
+      ? t('wpe.confirm_cancel', 'Cancel this booking, free the slot and refund the client?')
+      : t('wpe.confirm_refund', 'Refund this session to the client? If the specialist was already paid for it, the amount is carried over as a debit.')
 
+  const runAction = async () => {
+    const action = pendingAction
+    setPendingAction(null)
+    if (!selectedTicketId || !action) return
     setActionLoading(true)
+    setActionError(null)
     try {
       const res = await api.executeAdminTicketAction(selectedTicketId, action)
       setActionSuccess(res.actionMessage)
       openTicketDetail(selectedTicketId)
       loadTickets()
     } catch (err: any) {
-      alert(err?.message || 'Action failed')
+      setActionError(err?.message || t('wpe.action_failed', 'Action failed'))
     } finally {
       setActionLoading(false)
     }
@@ -176,7 +184,7 @@ export default function AdminSupport() {
           <p className="num text-[36px] font-extrabold text-ink mt-1">
             {metrics.inProgressCount}
           </p>
-          <p className="text-[12px] text-ink-2 mt-1">{lang === 'ar' ? 'تحقيقات نشطة' : 'Active investigations'}</p>
+          <p className="text-[12px] text-ink-2 mt-1">{t('wpe.active_investigations', 'Active investigations')}</p>
         </Card>
 
         <Card className="p-5">
@@ -184,7 +192,7 @@ export default function AdminSupport() {
             {t('support.status_resolved')}
           </p>
           <p className="num text-[36px] font-extrabold text-ok mt-1">{metrics.resolvedCount}</p>
-          <p className="text-[12px] text-ok mt-1">{lang === 'ar' ? 'تم الحل بنجاح' : 'Closed successfully'}</p>
+          <p className="text-[12px] text-ok mt-1">{t('wpe.closed_successfully', 'Closed successfully')}</p>
         </Card>
       </div>
 
@@ -218,7 +226,7 @@ export default function AdminSupport() {
               onChange={(e) => setCategoryFilter(e.target.value)}
               className={`${inputCls} w-auto text-[13px] font-semibold`}
             >
-              <option value="all">All Categories</option>
+              <option value="all">{t('wpe.all_categories', 'All Categories')}</option>
               <option value="session_dispute">{t('support.cat_session_dispute')}</option>
               <option value="specialist_conduct">{t('support.cat_specialist_conduct')}</option>
               <option value="client_conduct">{t('support.cat_client_conduct')}</option>
@@ -237,7 +245,7 @@ export default function AdminSupport() {
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search ticket or user..."
+                placeholder={t('wpe.search_tickets', 'Search ticket or user...')}
                 className={`${inputCls} ${isRtl ? 'pr-9 pl-3' : 'pl-9 pr-3'} text-[13px]`}
               />
             </div>
@@ -256,20 +264,20 @@ export default function AdminSupport() {
         ) : tickets.length === 0 ? (
           <div className="p-12 text-center text-ink-2">
             <CheckCircle2 size={40} className="mx-auto mb-2 text-ok" />
-            <p className="font-bold text-ink text-[16px]">All clear!</p>
-            <p className="text-[13px]">No tickets match the selected filters.</p>
+            <p className="font-bold text-ink text-[16px]">{t('wpe.all_clear', 'All clear!')}</p>
+            <p className="text-[13px]">{t('wpe.no_tickets', 'No tickets match the selected filters.')}</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-[14px]">
+            <table className="w-full text-start text-[14px]">
               <thead className="bg-paper border-b border-line text-ink-2 text-[12px] font-bold">
                 <tr>
-                  <th className="py-3 px-5">Ticket</th>
-                  <th className="py-3 px-5">Reporter</th>
-                  <th className="py-3 px-5">Category & Subject</th>
-                  <th className="py-3 px-5">Priority</th>
-                  <th className="py-3 px-5">Status</th>
-                  <th className="py-3 px-5 text-right">Actions</th>
+                  <th className="py-3 px-5">{t('wpe.th_ticket', 'Ticket')}</th>
+                  <th className="py-3 px-5">{t('wpe.th_reporter', 'Reporter')}</th>
+                  <th className="py-3 px-5">{t('wpe.th_category', 'Category & Subject')}</th>
+                  <th className="py-3 px-5">{t('wpe.th_priority', 'Priority')}</th>
+                  <th className="py-3 px-5">{t('wpe.th_status', 'Status')}</th>
+                  <th className="py-3 px-5 text-end">{t('wpe.th_action', 'Action')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-line">
@@ -284,12 +292,12 @@ export default function AdminSupport() {
                     </td>
                     <td className="py-4 px-5 max-w-xs">
                       <span className="inline-block px-2 py-0.5 rounded text-[11px] font-bold bg-sand text-ink mb-1">
-                        {tk.category.replace('_', ' ')}
+                        {t(`support.cat_${tk.category}`, tk.category.replace(/_/g, ' '))}
                       </span>
                       <p className="font-semibold text-ink truncate">{tk.subject}</p>
                       {tk.targetUserName && (
                         <p className="text-[12px] text-bad mt-0.5">
-                          Target: {tk.targetUserName}
+                          {t('wpe.target', 'Target')}: {tk.targetUserName}
                         </p>
                       )}
                     </td>
@@ -303,7 +311,7 @@ export default function AdminSupport() {
                             : 'bg-paper text-ink'
                         }`}
                       >
-                        {tk.priority}
+                        {t(`support.prio_${tk.priority}`, tk.priority)}
                       </span>
                     </td>
                     <td className="py-4 px-5">
@@ -316,16 +324,16 @@ export default function AdminSupport() {
                             : 'bg-sand text-ink'
                         }`}
                       >
-                        {tk.status.replace('_', ' ')}
+                        {t(`support.status_${tk.status}`, tk.status.replace('_', ' '))}
                       </span>
                     </td>
-                    <td className="py-4 px-5 text-right">
+                    <td className="py-4 px-5 text-end">
                       <Btn
                         variant="secondary"
                         onClick={() => openTicketDetail(tk.id)}
                         className="text-[13px] py-1.5 px-3 min-h-0"
                       >
-                        Inspect
+                        {t('wpe.inspect', 'Inspect')}
                       </Btn>
                     </td>
                   </tr>
@@ -356,14 +364,14 @@ export default function AdminSupport() {
                   <span className="num font-extrabold text-[18px]">
                     {selectedTicket.ticketNumber}
                   </span>
-                  <span className="ml-2 px-2.5 py-0.5 rounded-full text-[12px] font-bold bg-sand text-ink">
-                    {selectedTicket.category.replace('_', ' ')}
+                  <span className="ms-2 px-2.5 py-0.5 rounded-full text-[12px] font-bold bg-sand text-ink">
+                    {t(`support.cat_${selectedTicket.category}`, selectedTicket.category.replace(/_/g, ' '))}
                   </span>
                 </div>
               </div>
               <button
                 onClick={() => setSelectedTicketId(null)}
-                aria-label="Close"
+                aria-label={t('common.close', 'Close')}
                 className="size-9 rounded-lg grid place-items-center hover:bg-ink/5 transition cursor-pointer text-ink-2"
               >
                 <X size={18} aria-hidden />
@@ -372,6 +380,11 @@ export default function AdminSupport() {
 
             {/* Body */}
             <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              {actionError && (
+                <div role="alert" className="p-3.5 rounded-xl bg-bad-tint border border-bad text-bad text-[14px] font-bold">
+                  {actionError}
+                </div>
+              )}
               {actionSuccess && (
                 <div className="p-3.5 rounded-xl bg-ok-tint border border-ok text-ok text-[14px] font-bold flex items-center gap-2">
                   <CheckCircle2 size={16} /> {actionSuccess}
@@ -381,28 +394,28 @@ export default function AdminSupport() {
               {/* Context Summary */}
               <div className="grid sm:grid-cols-3 gap-3 p-4 rounded-2xl bg-paper border border-line text-[13px]">
                 <div>
-                  <span className="text-ink-2 block font-semibold">Reporter:</span>
+                  <span className="text-ink-2 block font-semibold">{t('wpe.th_reporter', 'Reporter')}:</span>
                   <p className="font-bold text-ink">{selectedTicket.reporterName}</p>
                   <span className="text-ink-2">{selectedTicket.reporterEmail}</span>
                 </div>
                 <div>
-                  <span className="text-ink-2 block font-semibold">Target User:</span>
+                  <span className="text-ink-2 block font-semibold">{t('wpe.target_user', 'Target User')}:</span>
                   <p className="font-bold text-bad">
-                    {selectedTicket.targetUserName || 'None'}
+                    {selectedTicket.targetUserName || t('wpe.none', 'None')}
                   </p>
                 </div>
                 <div>
-                  <span className="text-ink-2 block font-semibold">Status:</span>
+                  <span className="text-ink-2 block font-semibold">{t('wpe.th_status', 'Status')}:</span>
                   <div className="flex items-center gap-2 mt-1">
                     <select
                       value={selectedTicket.status}
                       onChange={(e) => handleUpdateStatus(e.target.value)}
                       className={`${inputCls} h-8 py-0 px-2 text-[12px] font-bold`}
                     >
-                      <option value="open">Open</option>
-                      <option value="in_progress">In Progress</option>
-                      <option value="resolved">Resolved</option>
-                      <option value="closed">Closed</option>
+                      <option value="open">{t('support.status_open', 'Open')}</option>
+                      <option value="in_progress">{t('support.status_in_progress', 'In Progress')}</option>
+                      <option value="resolved">{t('support.status_resolved', 'Resolved')}</option>
+                      <option value="closed">{t('support.status_closed', 'Closed')}</option>
                     </select>
                   </div>
                 </div>
@@ -410,51 +423,51 @@ export default function AdminSupport() {
 
               {/* Quick Moderation Actions */}
               <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-sand/40 border border-line">
-                <span className="text-[12px] font-bold text-ink-2 mr-2">Admin Actions:</span>
+                <span className="text-[12px] font-bold text-ink-2 me-2">{t('wpe.admin_actions', 'Admin Actions')}:</span>
                 {selectedTicket.targetUserId && selectedTicket.category === 'specialist_conduct' && selectedTicket.status !== 'resolved' && (
                   <Btn
                     variant="primary"
-                    onClick={() => handleTriggerAction('reassign_specialist')}
+                    onClick={() => setPendingAction('reassign_specialist')}
                     disabled={actionLoading}
                     className="text-[12px] py-1 px-3 min-h-0 inline-flex items-center gap-1.5"
                   >
-                    <UserCheck size={14} /> Valid complaint: reassign specialist
+                    <UserCheck size={14} /> {t('wpe.act_reassign', 'Valid complaint: reassign specialist')}
                   </Btn>
                 )}
                 {selectedTicket.targetUserId && (
                   <Btn
                     variant="primary"
-                    onClick={() => handleTriggerAction('suspend_user')}
+                    onClick={() => setPendingAction('suspend_user')}
                     disabled={actionLoading}
                     className="text-[12px] py-1 px-3 min-h-0 inline-flex items-center gap-1.5 bg-bad text-white hover:bg-[#852222]"
                   >
-                    <UserX size={14} /> Suspend User
+                    <UserX size={14} /> {t('wpe.act_suspend', 'Suspend User')}
                   </Btn>
                 )}
                 {selectedTicket.bookingId && (
                   <Btn
                     variant="secondary"
-                    onClick={() => handleTriggerAction('cancel_booking')}
+                    onClick={() => setPendingAction('cancel_booking')}
                     disabled={actionLoading}
                     className="text-[12px] py-1 px-3 min-h-0 inline-flex items-center gap-1.5"
                   >
-                    <CalendarX size={14} /> Cancel & Free Booking
+                    <CalendarX size={14} /> {t('wpe.act_cancel', 'Cancel & Free Booking')}
                   </Btn>
                 )}
                 <Btn
                   variant="secondary"
-                  onClick={() => handleTriggerAction('flag_refund')}
+                  onClick={() => setPendingAction('flag_refund')}
                   disabled={actionLoading}
                   className="text-[12px] py-1 px-3 min-h-0 inline-flex items-center gap-1.5"
                 >
-                  <CreditCard size={14} /> Approve Refund Flag
+                  <CreditCard size={14} /> {t('wpe.act_refund', 'Refund session')}
                 </Btn>
               </div>
 
               {/* Messages Thread */}
               <div>
                 <p className="text-[14px] font-bold mb-3 flex items-center gap-2">
-                  <MessageSquare size={16} /> Conversation & Audit History
+                  <MessageSquare size={16} /> {t('wpe.conversation', 'Conversation & Audit History')}
                 </p>
                 <div className="space-y-3">
                   {ticketMessages.map((msg) => (
@@ -472,7 +485,7 @@ export default function AdminSupport() {
                         <span className="font-bold flex items-center gap-1.5">
                           {msg.isInternal && (
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded">
-                              <Lock size={11} /> Internal Note
+                              <Lock size={11} /> {t('wpe.internal_note', 'Internal Note')}
                             </span>
                           )}
                           {msg.senderName} ({msg.senderRole})
@@ -489,7 +502,7 @@ export default function AdminSupport() {
               <form onSubmit={handleSendReply} className="space-y-3 pt-3 border-t border-line">
                 <div className="flex items-center justify-between">
                   <label className="text-[13px] font-bold text-ink">
-                    {isInternalNote ? 'Add Staff Note' : 'Send Public Reply to Client'}
+                    {isInternalNote ? t('wpe.add_staff_note', 'Add Staff Note') : t('wpe.send_public_reply', 'Send Public Reply to Client')}
                   </label>
                   <label className="flex items-center gap-2 text-[12px] font-semibold text-ink-2 cursor-pointer">
                     <input
@@ -498,7 +511,7 @@ export default function AdminSupport() {
                       onChange={(e) => setIsInternalNote(e.target.checked)}
                       className="rounded"
                     />
-                    Internal note only (hidden from client)
+                    {t('wpe.internal_only', 'Internal note only (hidden from client)')}
                   </label>
                 </div>
 
@@ -509,15 +522,15 @@ export default function AdminSupport() {
                   onChange={(e) => setReplyMessage(e.target.value)}
                   placeholder={
                     isInternalNote
-                      ? 'Add internal notes or investigation findings...'
-                      : 'Type a message to the client...'
+                      ? t('wpe.ph_internal', 'Add internal notes or investigation findings...')
+                      : t('wpe.ph_public', 'Type a message to the client...')
                   }
                   className={`${inputCls} h-auto py-2.5`}
                 />
 
                 <div className="flex justify-end gap-2">
                   <Btn type="submit" disabled={actionLoading || !replyMessage.trim()}>
-                    <Send size={15} /> {isInternalNote ? 'Save Note' : 'Send Reply'}
+                    <Send size={15} /> {isInternalNote ? t('wpe.save_note', 'Save Note') : t('wpe.send_reply', 'Send Reply')}
                   </Btn>
                 </div>
               </form>
@@ -525,6 +538,14 @@ export default function AdminSupport() {
           </div>
         </div>
       )}
+
+      <Dialog open={pendingAction !== null} onClose={() => setPendingAction(null)} title={t('wpe.confirm_title', 'Confirm this action')}>
+        <p className="text-ink-2">{pendingAction ? confirmText(pendingAction) : ''}</p>
+        <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
+          <Btn variant="secondary" onClick={() => setPendingAction(null)}>{t('common.cancel', 'Cancel')}</Btn>
+          <Btn onClick={runAction}>{t('common.confirm', 'Confirm')}</Btn>
+        </div>
+      </Dialog>
     </div>
   )
 }

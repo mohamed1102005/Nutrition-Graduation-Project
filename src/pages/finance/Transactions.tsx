@@ -9,19 +9,28 @@ export default function FinanceTransactions() {
   const [state, setState] = useState<DemoState>('loading')
   const [transactions, setTransactions] = useState<any[]>([])
   const [totalCount, setTotalCount] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageCount, setPageCount] = useState(1)
   const [q, setQ] = useState('')
   const [typeFilter, setTypeFilter] = useState('All')
   const [methodFilter, setMethodFilter] = useState('All')
 
-  const loadData = () => {
-    setState('loading')
-    const t = typeFilter === 'All' ? undefined : typeFilter.toLowerCase() === 'subscriptions' ? 'subscription' : 'session'
-    const m = methodFilter === 'All' ? undefined : methodFilter.toLowerCase().replace(/\s+/g, '_')
+  const PAGE_SIZE = 50
+  const filters = () => ({
+    q: q.trim() || undefined,
+    type: typeFilter === 'All' ? undefined : typeFilter.toLowerCase().replace(/s$/, ''),
+    method: methodFilter === 'All' ? undefined : methodFilter.toLowerCase().replace(/\s+/g, '_'),
+  })
 
-    api.getFinanceTransactions({ q, type: t, method: m })
+  // Filtering and paging happen on the server; this only asks for one page at a time.
+  const loadData = (pageNo = page) => {
+    setState('loading')
+    api.getFinanceTransactions({ ...filters(), page: pageNo, pageSize: PAGE_SIZE })
       .then((res) => {
         setTransactions(res.transactions || [])
         setTotalCount(res.totalCount || 0)
+        setPage(res.page)
+        setPageCount(res.pageCount)
         setState('loaded')
       })
       .catch((err) => {
@@ -30,12 +39,18 @@ export default function FinanceTransactions() {
       })
   }
 
-  // Download exactly what the table currently shows (same filters and search).
-  const exportCsv = () => {
+  // Download every row that matches the current filters (not just the visible page).
+  const exportCsv = async () => {
+    const rows: any[] = []
+    for (let p = 1; ; p++) {
+      const res = await api.getFinanceTransactions({ ...filters(), page: p, pageSize: 1000 })
+      rows.push(...res.transactions)
+      if (p >= res.pageCount) break
+    }
     const cols = ['reference', 'type', 'customer_name', 'customer_email', 'description', 'method', 'created_at', 'amount_egp']
     const cell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
-    const csv = [cols.join(','), ...transactions.map((tx) => cols.map((c) => cell(tx[c])).join(','))].join('\r\n')
-    const url = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }))
+    const csv = [cols.join(','), ...rows.map((tx) => cols.map((c) => cell(tx[c])).join(','))].join(String.fromCharCode(13, 10))
+    const url = URL.createObjectURL(new Blob([String.fromCharCode(0xfeff) + csv], { type: 'text/csv;charset=utf-8' }))
     const a = document.createElement('a')
     a.href = url
     a.download = `transactions-${new Date().toISOString().slice(0, 10)}.csv`
@@ -44,13 +59,13 @@ export default function FinanceTransactions() {
   }
 
   useEffect(() => {
-    loadData()
+    loadData(1)
   }, [typeFilter, methodFilter])
 
   // Debounced search
   useEffect(() => {
     const handler = setTimeout(() => {
-      loadData()
+      loadData(1)
     }, 250)
     return () => clearTimeout(handler)
   }, [q])
@@ -59,7 +74,7 @@ export default function FinanceTransactions() {
     <div>
       <PageHead
         title={t('finance.ledger_title', 'Transaction Ledger')}
-        sub={t('finance.ledger_sub', `${totalCount} recorded platform payments across Egypt.`).replace('{count}', String(totalCount))}
+        sub={t('finance.ledger_sub', '{count} recorded platform payments across Egypt.').replace('{count}', String(totalCount))}
       />
 
       {/* Controls & Search */}
@@ -75,7 +90,7 @@ export default function FinanceTransactions() {
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
-        <Btn variant="secondary" className="min-h-11 px-4 gap-2" onClick={exportCsv} disabled={transactions.length === 0}>
+        <Btn variant="secondary" className="min-h-11 px-4 gap-2" onClick={() => void exportCsv()} disabled={totalCount === 0}>
           <Download size={16} aria-hidden /> {t('finance.export_csv', 'Export CSV')}
         </Btn>
       </div>
@@ -89,6 +104,7 @@ export default function FinanceTransactions() {
               { val: 'All', label: t('common.filter_all', 'All') },
               { val: 'Subscriptions', label: t('finance.recurring_subs', 'Subscriptions') },
               { val: 'Sessions', label: t('finance.consultations', 'Sessions') },
+              { val: 'Invoices', label: t('wpe.invoices', 'Invoices') },
             ]}
             value={typeFilter}
             onChange={setTypeFilter}
@@ -100,7 +116,7 @@ export default function FinanceTransactions() {
             label={t('finance.gateway', 'Payment Method')}
             options={[
               { val: 'All', label: t('common.filter_all', 'All') },
-              { val: 'Card', label: 'Credit Card' },
+              { val: 'Card', label: t('wpe.credit_card', 'Credit Card') },
               { val: 'Instapay', label: 'Instapay' },
               { val: 'Vodafone Cash', label: 'Vodafone Cash' },
               { val: 'Fawry', label: 'Fawry' },
@@ -121,7 +137,7 @@ export default function FinanceTransactions() {
             ))}
           </div>
         }
-        empty={<Card className="p-8 text-center text-ink-2">No transactions match your criteria.</Card>}
+        empty={<Card className="p-8 text-center text-ink-2">{t('wpe.no_transactions', 'No transactions match your criteria.')}</Card>}
       >
         <Card className="overflow-x-auto">
           <table className={`w-full text-[14px] ${isRtl ? 'text-right' : 'text-left'}`}>
@@ -131,7 +147,7 @@ export default function FinanceTransactions() {
                 <th className="py-3.5 px-5 font-semibold">{t('finance.th_customer', 'Customer')}</th>
                 <th className="py-3.5 px-5 font-semibold">{t('finance.th_desc', 'Description')}</th>
                 <th className="py-3.5 px-5 font-semibold">{t('finance.th_method', 'Method')}</th>
-                <th className="py-3.5 px-5 font-semibold">{isRtl ? 'التاريخ' : 'Date'}</th>
+                <th className="py-3.5 px-5 font-semibold">{t('wpe.th_date', 'Date')}</th>
                 <th className={`py-3.5 px-5 font-semibold ${isRtl ? 'text-left' : 'text-right'}`}>{t('finance.th_amount', 'Amount')}</th>
               </tr>
             </thead>
@@ -163,7 +179,7 @@ export default function FinanceTransactions() {
                       year: 'numeric',
                     })}
                   </td>
-                  <td className="py-4 px-5 text-right font-bold text-ink whitespace-nowrap">
+                  <td className="py-4 px-5 text-end font-bold text-ink whitespace-nowrap">
                     <span className={tx.status === 'refunded' ? 'text-ink-2 line-through' : ''}>
                       {tx.status === 'refunded' ? '' : '+'}{(tx.amount_egp ?? 0).toLocaleString('en-US')} EGP
                     </span>
@@ -175,6 +191,13 @@ export default function FinanceTransactions() {
             </tbody>
           </table>
         </Card>
+        {pageCount > 1 && (
+          <div className="flex items-center justify-between gap-3 mt-4">
+            <Btn variant="secondary" disabled={page <= 1} onClick={() => loadData(page - 1)}>{t('wpe.prev_page', 'Previous')}</Btn>
+            <span className="text-[13px] text-ink-2">{t('wpe.page_of', 'Page {page} of {total}').replace('{page}', String(page)).replace('{total}', String(pageCount))}</span>
+            <Btn variant="secondary" disabled={page >= pageCount} onClick={() => loadData(page + 1)}>{t('wpe.next_page', 'Next')}</Btn>
+          </div>
+        )}
       </Gate>
     </div>
   )

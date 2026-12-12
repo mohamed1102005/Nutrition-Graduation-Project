@@ -20,6 +20,7 @@ import { Card, EmptyState, Gate, Skeleton, Btn, SVC, type DemoState } from '../.
 import type { Svc } from '../../data'
 import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
+import AuditLog from './AuditLog'
 
 function getIconForType(type: string) {
   if (type === 'user_registered') return UserPlus
@@ -298,6 +299,8 @@ export default function AdminOverview() {
             )}
           </Card>
         </div>
+
+        <AuditLog />
       </Gate>
     </div>
   )
