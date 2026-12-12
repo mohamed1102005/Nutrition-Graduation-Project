@@ -163,6 +163,192 @@
     "fatG": 32,
     "tags": ["dairy", "vegetarian"],
     "avoidFor": ["dairy"]
+  },
+  {
+    "id": "meal_foul_plain",
+    "title": "Foul medames with olive oil, lemon, tomato and cucumber",
+    "mealType": "breakfast",
+    "kcal": 390,
+    "proteinG": 22,
+    "carbsG": 52,
+    "fatG": 11,
+    "tags": ["egyptian", "vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_scrambled_eggs",
+    "title": "Scrambled eggs with tomato and cucumber",
+    "mealType": "breakfast",
+    "kcal": 330,
+    "proteinG": 22,
+    "carbsG": 10,
+    "fatG": 22,
+    "tags": ["vegetarian", "eggs", "high_protein", "low_carb"],
+    "avoidFor": ["eggs"]
+  },
+  {
+    "id": "meal_oats_water",
+    "title": "Oats cooked with water, banana, chia and cinnamon",
+    "mealType": "breakfast",
+    "kcal": 360,
+    "proteinG": 11,
+    "carbsG": 62,
+    "fatG": 8,
+    "tags": ["vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_fruit_bowl",
+    "title": "Fruit bowl with banana, orange and dates",
+    "mealType": "breakfast",
+    "kcal": 300,
+    "proteinG": 4,
+    "carbsG": 70,
+    "fatG": 1,
+    "tags": ["vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_lentil_rice",
+    "title": "Lentils with rice, cumin and spinach",
+    "mealType": "lunch",
+    "kcal": 540,
+    "proteinG": 24,
+    "carbsG": 88,
+    "fatG": 9,
+    "tags": ["egyptian", "vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_chickpea_tagine",
+    "title": "Chickpea and vegetable tagine with rice",
+    "mealType": "lunch",
+    "kcal": 560,
+    "proteinG": 20,
+    "carbsG": 90,
+    "fatG": 12,
+    "tags": ["vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_chicken_potato",
+    "title": "Grilled chicken with roasted potatoes and green beans",
+    "mealType": "lunch",
+    "kcal": 560,
+    "proteinG": 46,
+    "carbsG": 48,
+    "fatG": 18,
+    "tags": ["high_protein"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_baked_chicken_rice",
+    "title": "Baked chicken with rice and carrot salad",
+    "mealType": "lunch",
+    "kcal": 590,
+    "proteinG": 44,
+    "carbsG": 66,
+    "fatG": 14,
+    "tags": ["egyptian", "high_protein"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_grilled_fish",
+    "title": "Grilled white fish with lemon, rice and steamed vegetables",
+    "mealType": "lunch",
+    "kcal": 520,
+    "proteinG": 42,
+    "carbsG": 54,
+    "fatG": 12,
+    "tags": ["fish", "high_protein"],
+    "avoidFor": ["fish"]
+  },
+  {
+    "id": "meal_veg_lentil_bowl",
+    "title": "Roasted vegetable and lentil bowl with olive oil",
+    "mealType": "dinner",
+    "kcal": 470,
+    "proteinG": 22,
+    "carbsG": 62,
+    "fatG": 14,
+    "tags": ["vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_bamia",
+    "title": "Okra stew with tomato and rice",
+    "mealType": "dinner",
+    "kcal": 450,
+    "proteinG": 12,
+    "carbsG": 78,
+    "fatG": 10,
+    "tags": ["egyptian", "vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_chicken_sweetpotato",
+    "title": "Baked chicken with sweet potato and zucchini",
+    "mealType": "dinner",
+    "kcal": 500,
+    "proteinG": 42,
+    "carbsG": 44,
+    "fatG": 16,
+    "tags": ["high_protein", "low_carb"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_grilled_beef",
+    "title": "Grilled beef strips with tomato and cucumber salad",
+    "mealType": "dinner",
+    "kcal": 460,
+    "proteinG": 40,
+    "carbsG": 14,
+    "fatG": 26,
+    "tags": ["high_protein", "low_carb"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_apple_dates",
+    "title": "Apple slices with dates",
+    "mealType": "snack",
+    "kcal": 180,
+    "proteinG": 1,
+    "carbsG": 44,
+    "fatG": 0,
+    "tags": ["vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_roasted_chickpeas",
+    "title": "Roasted chickpeas with cumin",
+    "mealType": "snack",
+    "kcal": 200,
+    "proteinG": 10,
+    "carbsG": 30,
+    "fatG": 5,
+    "tags": ["vegan", "vegetarian"],
+    "avoidFor": []
+  },
+  {
+    "id": "meal_boiled_eggs",
+    "title": "Two boiled eggs with cucumber",
+    "mealType": "snack",
+    "kcal": 170,
+    "proteinG": 13,
+    "carbsG": 4,
+    "fatG": 11,
+    "tags": ["vegetarian", "eggs", "high_protein", "low_carb"],
+    "avoidFor": ["eggs"]
+  },
+  {
+    "id": "meal_orange_carrot",
+    "title": "Orange and carrot sticks",
+    "mealType": "snack",
+    "kcal": 120,
+    "proteinG": 2,
+    "carbsG": 28,
+    "fatG": 0,
+    "tags": ["vegan", "vegetarian"],
+    "avoidFor": []
   }
 ]
-

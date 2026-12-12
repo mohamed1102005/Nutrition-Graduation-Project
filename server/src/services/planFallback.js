@@ -5,17 +5,30 @@
 // - Network is offline
 // - The AI provider fails or times out
 //
-// Guardrails:
-// - Filters out exercises whose avoidFor contains any of the client's injury areas
-// - If any injury has painLevel >= 7, sets needsReview: true and switches to gentle mobility
-// - Enforces a daily calorie floor of 1,400 kcal
-// - Filters meals based on allergies and disliked foods
-// - Includes standard disclaimer
+// What it uses from the request:
+// - injuries and injury notes: removes anything that loads an injured area (planSafety rules)
+// - equipment: only exercises the client can do with what they have (exercises.json `equipment`)
+// - goal: shapes the daily mix (fat loss adds conditioning, muscle gain keeps to strength work, ...)
+// - diet: vegetarian, vegan and pescatarian are hard filters; high protein and low carb are preferences
+// - allergies and disliked foods: hard filters, in English and Arabic
+// - days per week
+//
+// What it cannot apply is listed in `notApplied` and `reviewReasons`, never dropped silently.
+// If the restrictions leave nothing to build from, the list stays empty and the draft is flagged
+// for review; it never falls back to the whole library.
 
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join, dirname } from 'node:path'
-import { collectInjuries, buildRestrictions, mealConflict, movementConflict, topUpSnack } from './planSafety.js'
+import {
+  collectInjuries,
+  buildRestrictions,
+  mealConflict,
+  movementConflict,
+  topUpSnack,
+  normalizeGoal,
+  parseEquipment,
+} from './planSafety.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const SEED_DIR = join(__dirname, '../../seed-content')
@@ -36,8 +49,8 @@ export const avoidTitles = new Map(
 )
 
 /**
- * Seed meals that are safe for this client (allergies, dislikes, vegetarian).
- * Falls back to the whole library only if nothing is left, so a plan can still be built.
+ * Seed meals that are safe for this client (allergies, dislikes, diet).
+ * `safe` can be empty: the caller must then flag the draft, not use `all`.
  */
 export function safeMealPool(input) {
   const restrictions = buildRestrictions(input)
@@ -45,38 +58,63 @@ export function safeMealPool(input) {
   return { safe, all: mealsData }
 }
 
+const has = (list, tag) => (list || []).includes(tag)
+
+/** Takes `n` distinct items from a pool, starting at a rotating offset. */
+function rotate(pool, start, n) {
+  const out = []
+  for (let i = 0; i < pool.length && out.length < n; i++) out.push(pool[(start + i) % pool.length])
+  return out
+}
+
 /**
  * Generates a deterministic fallback plan from seed content.
  */
 export function generateFallbackPlan(input) {
-  const goal = input.goal || 'lose_fat'
-  const daysPerWeek = Math.min(Math.max(Number(input.daysPerWeek) || 4, 2), 6)
+  const reviewReasons = []
+  const notApplied = []
+
+  // 0. Read the inputs we can apply
+  const goalGiven = String(input.goal ?? '').trim() !== ''
+  const goal = normalizeGoal(input.goal) || 'stay_healthy'
+  if (goalGiven && !normalizeGoal(input.goal)) notApplied.push('goal')
+
+  const requestedDays = Number(input.daysPerWeek) || 4
+  const daysPerWeek = Math.min(Math.max(requestedDays, 2), 6)
+  if (requestedDays !== daysPerWeek) notApplied.push('daysPerWeek')
+
+  const equipmentGiven = Array.isArray(input.equipment) ? input.equipment.length > 0 : String(input.equipment ?? '').trim() !== ''
+  const equipment = parseEquipment(input.equipment)
+  const hasEquipment = (item) => !equipmentGiven || equipment.available.has('full_gym') || (item.equipment || ['full_gym']).some((e) => equipment.available.has(e))
+  if (equipmentGiven && equipment.unrecognized.length > 0) notApplied.push('equipment')
 
   // 1. Identify injury body areas (structured injuries + free-text notes) and severe pain
   const { areas: injuryAreas, maxPain } = collectInjuries(input)
   const hasSeverePain = maxPain >= 7
+  if (hasSeverePain) reviewReasons.push({ code: 'severe_pain' })
 
-  // 2. Filter exercises: exclude anything whose avoidFor intersects client's injury areas
-  // (also anything whose title loads an injured area without being an adapted variation)
+  // 2. Exercises: nothing that loads an injured area, and only what the client has equipment for
   const safeExercises = exercisesData.filter((ex) => {
     const avoid = ex.avoidFor || []
     if (avoid.some((area) => injuryAreas.has(area))) return false
-    return !movementConflict(ex, injuryAreas)
+    if (movementConflict(ex, injuryAreas)) return false
+    return hasEquipment(ex)
   })
+  if (!hasSeverePain && safeExercises.length > 0 && safeExercises.length < 3) reviewReasons.push({ code: 'few_safe_moves' })
 
-  // 3. Filter recovery exercises: prioritize exercises targeting client's injury areas
+  // 3. Recovery: only what is safe for the injuries, injury-targeted items first
   const relevantRecovery = recoveryData
-    .filter((rec) => !(rec.avoidFor || []).some((area) => injuryAreas.has(area)))
+    .filter((rec) => !(rec.avoidFor || []).some((area) => injuryAreas.has(area)) && hasEquipment(rec))
     .sort((x, y) => {
       const hit = (r) => ((r.bodyAreas || []).some((area) => injuryAreas.has(area)) ? 0 : 1)
       return hit(x) - hit(y)
     })
+  if (relevantRecovery.length === 0) reviewReasons.push({ code: 'no_safe_recovery' })
 
-  // 4. Filter meals: allergies, disliked foods, vegetarian
+  // 4. Meals: allergies, disliked foods and diet are hard filters
+  const restrictions = buildRestrictions(input)
   const { safe: safeMeals } = safeMealPool(input)
-  // If the restrictions rule out every library meal, we still need a plan to show,
-  // but a specialist must look at it before anything reaches the client.
-  const noSafeMeals = safeMeals.length === 0
+  if (safeMeals.length === 0) reviewReasons.push({ code: 'no_safe_meals' })
 
   // 5. Build MOVE plan items
   // Schedule workout days: e.g. for 4 days -> Mon(1), Wed(3), Thu(4), Sat(6)
@@ -89,119 +127,148 @@ export function generateFallbackPlan(input) {
   }
   const activeWorkoutDays = trainingDaysMap[daysPerWeek] || [1, 3, 4, 6]
 
+  // The goal decides the daily mix: [strength items, conditioning items].
+  const MIX = { lose_fat: [2, 1], build_muscle: [3, 0], recover_injury: [2, 1], stay_healthy: [2, 1] }
+  const [nStrength, nCardio] = MIX[goal]
+  const isCardio = (ex) => has(ex.tags, 'cardio') && !has(ex.tags, 'strength')
+  let strengthPool = safeExercises.filter((ex) => !isCardio(ex))
+  const cardioPool = safeExercises.filter(isCardio)
+  if (goal === 'recover_injury') {
+    // Gentlest work first: knee-safe and core stability before heavier lifts.
+    const gentle = (ex) => (has(ex.tags, 'knee_safe') || has(ex.tags, 'core') ? 0 : 1)
+    strengthPool = [...strengthPool].sort((a, b) => gentle(a) - gentle(b))
+  }
+
+  const toMoveItem = (dow, ex) => {
+    let sets = ex.sets || 3
+    let restSec = ex.restSec || 60
+    if (goal === 'build_muscle' && !isCardio(ex)) sets = Math.min(sets + 1, 5)
+    if (goal === 'lose_fat') restSec = Math.max(30, restSec - 15)
+    return {
+      dayOfWeek: dow,
+      title: ex.title,
+      instructions: ex.instructions || null,
+      sets,
+      reps: ex.reps || '10',
+      tempo: ex.tempo || '3-0-1',
+      restSec,
+      durationMin: ex.durationMin || null,
+      painLimit: ex.painLimit || (injuryAreas.size > 0 ? 4 : 5),
+      safetyNote: ex.safetyNote || (injuryAreas.size > 0 ? 'Stop if pain increases.' : null),
+    }
+  }
+
   const moveItems = []
   if (!hasSeverePain) {
     activeWorkoutDays.forEach((dow, dayIdx) => {
-      // Pick 3 safe exercises per workout day
-      const dayExercises = safeExercises.slice((dayIdx * 3) % safeExercises.length, ((dayIdx * 3) % safeExercises.length) + 3)
-      // If sliced wrap-around was small, top up
-      while (dayExercises.length < 3 && safeExercises.length > 0) {
-        dayExercises.push(safeExercises[dayExercises.length % safeExercises.length])
-      }
-
-      dayExercises.forEach((ex) => {
-        moveItems.push({
-          dayOfWeek: dow,
-          title: ex.title,
-          sets: ex.sets || 3,
-          reps: ex.reps || '10',
-          tempo: ex.tempo || '3-0-1',
-          restSec: ex.restSec || 60,
-          durationMin: ex.durationMin || null,
-          painLimit: ex.painLimit || (injuryAreas.size > 0 ? 4 : 5),
-          safetyNote: ex.safetyNote || (injuryAreas.size > 0 ? 'Stop if pain increases.' : null),
-        })
-      })
+      const picks = []
+      const wantStrength = cardioPool.length ? nStrength : nStrength + nCardio
+      const wantCardio = cardioPool.length ? nCardio : 0
+      if (goal === 'lose_fat') picks.push(...rotate(cardioPool, dayIdx, wantCardio))
+      picks.push(...rotate(strengthPool, dayIdx * wantStrength, wantStrength))
+      if (goal !== 'lose_fat') picks.push(...rotate(cardioPool, dayIdx, wantCardio))
+      // Strength pool too small for the day: top up from conditioning, never repeat an exercise in a day.
+      for (const ex of rotate(cardioPool, dayIdx, 3)) if (picks.length < 3 && !picks.includes(ex)) picks.push(ex)
+      picks.forEach((ex) => moveItems.push(toMoveItem(dow, ex)))
     })
   }
 
-  // 6. Build RECOVER plan items
-  // Schedule daily recovery for all 7 days
+  // 6. Build RECOVER plan items: daily, targeted at the injuries first
   const recoverItems = []
-  const recoveryPool = relevantRecovery.length > 0 ? relevantRecovery : recoveryData
-
-  for (let dow = 1; dow <= 7; dow++) {
-    // Pick 2 recovery movements per day
-    const rec1 = recoveryPool[(dow - 1) % recoveryPool.length]
-    const rec2 = recoveryPool[dow % recoveryPool.length]
-
-    recoverItems.push({
-      dayOfWeek: dow,
-      title: rec1.title,
-      sets: rec1.sets || 3,
-      reps: rec1.reps || '12',
-      tempo: rec1.tempo || 'Slow',
-      restSec: rec1.restSec || 30,
-      durationMin: rec1.durationMin || null,
-      painLimit: rec1.painLimit || 4,
-      safetyNote: rec1.safetyNote || 'Focus on controlled range of motion.',
-    })
-
-    if (rec2 && rec2.title !== rec1.title) {
-      recoverItems.push({
-        dayOfWeek: dow,
-        title: rec2.title,
-        sets: rec2.sets || 2,
-        reps: rec2.reps || '15',
-        tempo: rec2.tempo || 'Slow',
-        restSec: rec2.restSec || 30,
-        durationMin: rec2.durationMin || null,
-        painLimit: rec2.painLimit || 4,
-        safetyNote: rec2.safetyNote || null,
+  const perDay = goal === 'recover_injury' ? 3 : 2
+  if (relevantRecovery.length > 0) {
+    for (let dow = 1; dow <= 7; dow++) {
+      rotate(relevantRecovery, (dow - 1) * perDay, perDay).forEach((rec, i) => {
+        recoverItems.push({
+          dayOfWeek: dow,
+          title: rec.title,
+          instructions: rec.instructions || null,
+          sets: rec.sets || (i === 0 ? 3 : 2),
+          reps: rec.reps || '12',
+          tempo: rec.tempo || 'Slow',
+          restSec: rec.restSec || 30,
+          durationMin: rec.durationMin || null,
+          painLimit: rec.painLimit || 4,
+          safetyNote: rec.safetyNote || 'Focus on controlled range of motion.',
+        })
       })
     }
   }
 
-  // 7. Build EAT plan items (all 7 days) and enforce 1,400 kcal floor
-  const mealPool = noSafeMeals ? mealsData : safeMeals
-  const breakfasts = mealPool.filter((m) => m.mealType === 'breakfast')
-  const lunches = mealPool.filter((m) => m.mealType === 'lunch')
-  const snacks = mealPool.filter((m) => m.mealType === 'snack')
-  const dinners = mealPool.filter((m) => m.mealType === 'dinner')
+  // 7. Build EAT plan items (all 7 days) and enforce the 1,400 kcal floor.
+  // Diet preferences narrow the pool only when enough meals still fit; otherwise we say so.
+  const wantsProtein = restrictions.diet.highProtein || goal === 'build_muscle' || goal === 'lose_fat'
+  const wantsLowCarb = restrictions.diet.lowCarb
+  let preferenceShortfall = false
+  const prefer = (pool) => {
+    let out = pool
+    if (wantsLowCarb) {
+      const lc = out.filter((m) => has(m.tags, 'low_carb') || (m.carbsG != null && m.carbsG <= 25))
+      if (lc.length >= 2) out = lc
+      else if (pool.length) preferenceShortfall = true
+    }
+    if (wantsProtein) {
+      const hp = out.filter((m) => has(m.tags, 'high_protein') || (m.proteinG || 0) >= 30)
+      if (hp.length >= 2) out = hp
+      else if (restrictions.diet.highProtein && pool.length) preferenceShortfall = true
+    }
+    return out
+  }
+  const ofType = (type) => prefer(safeMeals.filter((m) => m.mealType === type))
+  const breakfasts = ofType('breakfast')
+  const lunches = ofType('lunch')
+  const snacks = ofType('snack')
+  const dinners = ofType('dinner')
+  if (preferenceShortfall) notApplied.push('diet_preference')
 
   // A strict set of restrictions can leave a meal type empty. Lunch and dinner can stand in for
   // each other, and a snack for breakfast; if a slot still has nothing, the specialist reviews it.
   const mainMeals = [...lunches, ...dinners]
-  const thinPool = noSafeMeals || !breakfasts.length || !lunches.length || !dinners.length
+  if (safeMeals.length > 0 && (!breakfasts.length || !lunches.length || !dinners.length)) reviewReasons.push({ code: 'thin_meal_pool' })
   const pick = (list, alt, i) => {
     const source = list.length ? list : alt
     return source.length ? source[i % source.length] : null
   }
 
   const eatItems = []
-  for (let dow = 1; dow <= 7; dow++) {
-    const dayMeals = [
-      pick(breakfasts, snacks, dow - 1),
-      pick(lunches, mainMeals, dow - 1),
-      pick(snacks, [], dow - 1),
-      pick(dinners, mainMeals, dow),
-    ].filter(Boolean)
-    let dayCalories = dayMeals.reduce((sum, m) => sum + (m.kcal || 0), 0)
+  if (safeMeals.length > 0) {
+    for (let dow = 1; dow <= 7; dow++) {
+      const dayMeals = [
+        pick(breakfasts, snacks, dow - 1),
+        pick(lunches, mainMeals, dow - 1),
+        pick(snacks, [], dow - 1),
+        pick(dinners, mainMeals, dow),
+      ].filter(Boolean)
+      const dayCalories = dayMeals.reduce((sum, m) => sum + (m.kcal || 0), 0)
 
-    // Enforce 1,400 kcal floor: if total is below 1,400, top up or add a snack
-    if (dayCalories < MIN_DAILY_CALORIES) {
-      const extraKcalNeeded = MIN_DAILY_CALORIES - dayCalories
-      dayMeals.push(topUpSnack(dow, extraKcalNeeded + 50))
-    }
+      // Enforce 1,400 kcal floor: if total is below 1,400, add a fruit snack
+      if (dayCalories < MIN_DAILY_CALORIES) dayMeals.push(topUpSnack(dow, MIN_DAILY_CALORIES - dayCalories + 50))
 
-    dayMeals.forEach((m) => {
-      eatItems.push({
-        dayOfWeek: dow,
-        mealType: m.mealType || 'snack',
-        title: m.title,
-        kcal: m.kcal || 350,
-        proteinG: m.proteinG || 20,
-        carbsG: m.carbsG || 35,
-        fatG: m.fatG || 12,
+      dayMeals.forEach((m) => {
+        eatItems.push({
+          dayOfWeek: dow,
+          mealType: m.mealType || 'snack',
+          title: m.title,
+          kcal: m.kcal,
+          proteinG: m.proteinG ?? null,
+          carbsG: m.carbsG ?? null,
+          fatG: m.fatG ?? null,
+        })
       })
-    })
+    }
   }
 
   // 8. Build summary sentence
-  let summary = `Balanced 7-day plan with ${daysPerWeek} weekly workouts and daily recovery.`
+  const GOAL_LINE = {
+    lose_fat: 'Built for fat loss: shorter rests and a conditioning item on training days, with protein-forward meals.',
+    build_muscle: 'Built for muscle gain: strength work with an extra set, and protein-forward meals.',
+    recover_injury: 'Built for recovery: the gentlest strength work first and a longer daily rehab block.',
+    stay_healthy: 'Built for general health: balanced strength, conditioning and recovery.',
+  }
+  let summary = `Balanced 7-day plan with ${daysPerWeek} weekly workouts and daily recovery. ${GOAL_LINE[goal]}`
   if (injuryAreas.size > 0) {
     const areas = Array.from(injuryAreas).map((a) => a.replace('_', ' ')).join(' and ')
-    summary = `Injury-aware draft customized to protect your ${areas}. ${daysPerWeek} training days scheduled with joint-safe modifications.`
+    summary = `Injury-aware draft customized to protect your ${areas}. ${daysPerWeek} training days scheduled with joint-safe modifications. ${GOAL_LINE[goal]}`
   }
   if (hasSeverePain) {
     summary = `High pain reported. High-load movements have been paused in favor of gentle physical therapy routines until your specialist reviews.`
@@ -210,7 +277,9 @@ export function generateFallbackPlan(input) {
   return {
     summary,
     disclaimer: AI_DISCLAIMER,
-    needsReview: hasSeverePain || thinPool,
+    needsReview: reviewReasons.length > 0,
+    reviewReasons,
+    notApplied,
     move: moveItems,
     eat: eatItems,
     recover: recoverItems,
