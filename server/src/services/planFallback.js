@@ -149,8 +149,9 @@ export function generateFallbackPlan(input) {
       title: ex.title,
       instructions: ex.instructions || null,
       sets,
-      reps: ex.reps || '10',
-      tempo: ex.tempo || '3-0-1',
+      // A timed item (a walk, a bike ride) has a duration, not reps or a tempo.
+      reps: ex.reps || (ex.durationMin ? null : '10'),
+      tempo: ex.tempo || (ex.durationMin ? null : '3-0-1'),
       restSec,
       durationMin: ex.durationMin || null,
       painLimit: ex.painLimit || (injuryAreas.size > 0 ? 4 : 5),
