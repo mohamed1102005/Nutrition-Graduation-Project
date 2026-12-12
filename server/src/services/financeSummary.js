@@ -3,7 +3,7 @@
 // One function feeds the finance overview AND the admin dashboard, so an admin and a
 // finance officer never see two different "revenue" figures.
 //
-//   Cash in       = paid memberships + session/package payments (net of refunds) + org invoices
+//   Cash in       = paid memberships + session/package payments (net of refunds) + PAID org invoices (an issued, unpaid invoice is a receivable, not cash)
 //   Platform keeps = memberships + org invoices + commission on delivered sessions
 //   Specialists   = owed the rest of every delivered session (see earnings.js)
 
@@ -31,7 +31,7 @@ export function getFinanceMetrics() {
 
   const orgInvoices = db
     .prepare(
-      `SELECT COALESCE(SUM(amount_egp), 0) AS total,
+      `SELECT COALESCE(SUM(CASE WHEN status = 'paid' THEN amount_egp ELSE 0 END), 0) AS total,
               COALESCE(SUM(CASE WHEN status = 'issued' THEN amount_egp ELSE 0 END), 0) AS unpaid
        FROM org_invoices`
     )

@@ -126,7 +126,8 @@ router.get('/overview', (_req, res) => {
      WHERE status = 'paid' GROUP BY day`
   ).all().forEach((r) => addToWeek(r.day, 'sessions', r.total))
   db.prepare(
-    `SELECT ${cairoDay('issued_at')} AS day, SUM(amount_egp) AS total FROM org_invoices GROUP BY day`
+    `SELECT ${cairoDay('paid_at')} AS day, SUM(amount_egp) AS total FROM org_invoices
+     WHERE status = 'paid' AND paid_at IS NOT NULL GROUP BY day`
   ).all().forEach((r) => addToWeek(r.day, 'organizations', r.total))
 
   const weeklyTrend = []

@@ -719,7 +719,9 @@ router.get('/orgs', (req, res) => {
         organizations: rows.length,
         pending: rows.filter((o) => o.approvalStatus === 'pending').length,
         seatsUsed: rows.reduce((a, o) => a + o.seatsUsed, 0),
-        seatLimit: rows.reduce((a, o) => a + o.seatLimit, 0),
+        // Capacity of organizations that can actually enrol members: a pending or rejected
+        // registration has no seats yet, so it would only inflate the total.
+        seatLimit: rows.filter((o) => o.approvalStatus === 'approved').reduce((a, o) => a + o.seatLimit, 0),
         monthlyRunRateEgp: rows.reduce((a, o) => a + o.monthlyRunRateEgp, 0),
         invoicedEgp: rows.reduce((a, o) => a + o.invoicedEgp, 0),
         unpaidEgp: rows.reduce((a, o) => a + o.unpaidEgp, 0),
@@ -852,6 +854,12 @@ router.patch('/orgs/:id', validate(updateOrgSchema), (req, res) => {
      WHERE id = ?`
   ).run(seatLimit ?? null, seatPriceEgp ?? null, status ?? null, id)
 
+  audit(req, res, 'org.updated', { type: 'organization', id }, {
+    seatLimit: seatLimit ?? null,
+    seatPriceEgp: seatPriceEgp ?? null,
+    status: status ?? null,
+  })
+
   res.json({ data: { organization: shapeOrg(db.prepare(`${ORG_SUMMARY_SQL} WHERE o.id = ?`).get(id)) } })
 })
 
@@ -894,6 +902,12 @@ for (const action of ['approve', 'reject']) {
         '/app/org'
       )
     }
+
+    audit(req, res, action === 'approve' ? 'org.approved' : 'org.rejected', { type: 'organization', id }, {
+      name: org.name,
+      previousStatus: org.approval_status,
+      note: req.body.note || null,
+    })
 
     res.json({ data: { organization: shapeOrg(db.prepare(`${ORG_SUMMARY_SQL} WHERE o.id = ?`).get(id)) } })
   })
