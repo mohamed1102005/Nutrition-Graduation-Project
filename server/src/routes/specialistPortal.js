@@ -64,6 +64,7 @@ function calculateProgramWeek(planStartDate, programWeeksRaw) {
   const diffDays = daysBetween(planStartDate, cairoToday())
   let week = Math.floor(diffDays / 7) + 1
   if (week < 1) week = 1
+  if (week > programWeeks) week = programWeeks // a finished program reads "8 of 8", never "14 of 8"
   return { week, of: programWeeks }
 }
 
@@ -196,6 +197,8 @@ router.get('/clients', (req, res) => {
         safeLimit,
         flagged,
         lastCheckin,
+        // Whole days since the last check-in (null = never), so each language words it itself.
+        lastCheckinDays: lastCheckinRow?.last_date ? Math.max(0, daysBetween(lastCheckinRow.last_date, cairoToday())) : null,
       }
     })
     // Sort flagged clients first
