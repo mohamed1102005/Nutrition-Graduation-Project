@@ -22,6 +22,45 @@ export class ApiError extends Error {
   }
 }
 
+export type SessionPhase = 'early' | 'open' | 'ended' | 'cancelled' | 'pending'
+
+export interface SessionInfo {
+  bookingId: number
+  status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show'
+  phase: SessionPhase
+  startsAt: string
+  endsAt: string
+  joinableFrom: string
+  sessionType: 'video' | 'chat'
+  topic: string
+  specialist: { id: number; name: string; type: string }
+  client: { id: number; name: string }
+}
+
+export interface SessionEntry {
+  id: number
+  authorId: number
+  authorName: string
+  authorRole: 'client' | 'specialist'
+  body: string
+  createdAt: string
+  mine: boolean
+}
+
+export interface SessionPresence {
+  here: boolean
+  joinedAt: string | null
+  leftAt: string | null
+}
+
+export interface SessionSnapshot {
+  session: SessionInfo
+  presence: { client: SessionPresence; specialist: SessionPresence }
+  notes: SessionEntry[]
+  messages: SessionEntry[]
+  serverTime: string
+}
+
 export type UserRole = 'client' | 'specialist' | 'admin' | 'finance' | 'org_admin'
 
 export interface OrganizationInfo {
@@ -463,7 +502,27 @@ export const api = {
   },
 
   async getBookingSession(id: number | string) {
-    return apiFetch<{ session: any }>(`/bookings/${id}/session`)
+    return apiFetch<{ session: SessionInfo }>(`/bookings/${id}/session`)
+  },
+
+  // --- Session room (mock video / chat) ---
+  async getCurrentSession() {
+    return apiFetch<{ bookingId: number | null; next: { bookingId: number; startsAt: string; joinableFrom: string } | null }>('/sessions/current')
+  },
+  async getSessionStatus(bookingId: number | string) {
+    return apiFetch<SessionSnapshot>(`/sessions/${bookingId}/status`)
+  },
+  async joinSession(bookingId: number | string) {
+    return apiFetch<SessionSnapshot>(`/sessions/${bookingId}/join`, { method: 'POST', body: JSON.stringify({}) })
+  },
+  async sessionHeartbeat(bookingId: number | string) {
+    return apiFetch<SessionSnapshot>(`/sessions/${bookingId}/heartbeat`, { method: 'POST', body: JSON.stringify({}) })
+  },
+  async leaveSession(bookingId: number | string) {
+    return apiFetch<{ success: boolean }>(`/sessions/${bookingId}/leave`, { method: 'POST', body: JSON.stringify({}), keepalive: true })
+  },
+  async postSessionNote(bookingId: number | string, body: string, kind: 'note' | 'chat' = 'note') {
+    return apiFetch<SessionSnapshot>(`/sessions/${bookingId}/notes`, { method: 'POST', body: JSON.stringify({ body, kind }) })
   },
 
   // --- Dashboard & Today ---
