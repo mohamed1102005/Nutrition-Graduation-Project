@@ -4,7 +4,8 @@ import { ArrowLeft, ArrowRight, Check, MessageSquare, Video, Info } from 'lucide
 import { Avatar, Btn, Card, EmptyState, SVC, Skeleton, Tag } from '../../ui'
 import { api, getStoredUser, type CheckoutConfig, type CheckoutQuote } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
-import { bookingErrorMessage, cairoSlot, fieldOfType, fmt, initialsOf, money } from '../../components/care/bookingUtils'
+import { SupportModal } from '../../components/support/SupportModal'
+import { SLOT_ERRORS, bookingErrorMessage, cairoSlot, fieldOfType, fmt, initialsOf, money } from '../../components/care/bookingUtils'
 
 // `credit` = sessions already paid for in an earlier purchase of this package (nothing to pay now).
 type PackageOption = { id: string; packageId?: number; name: string; n: number; price: number; note: string; credit?: number }
@@ -38,6 +39,8 @@ export default function Booking() {
   const [slotId, setSlotId] = useState<number | null>(null)
   const [err, setErr] = useState('')
   const [moving, setMoving] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [supportOpen, setSupportOpen] = useState(false)
   const [quote, setQuote] = useState<CheckoutQuote | null | undefined>(undefined) // undefined = loading, null = failed
 
   useEffect(() => {
@@ -100,6 +103,27 @@ export default function Booking() {
   useEffect(() => {
     if (!dayKey && days.length) setDayKey(days[0].key)
   }, [days, dayKey])
+
+  // Reload the free times (the server tops up a calendar that ran dry). If the day or time the user had
+  // picked is gone, the selection is cleared so the grid never offers something that cannot be booked.
+  const refreshSlots = async (): Promise<any[] | null> => {
+    if (!id) return null
+    setRefreshing(true)
+    try {
+      const res = await api.getSpecialistSlots(id)
+      const fresh = res.slots || []
+      setServerSlots(fresh)
+      if (slotId !== null && !fresh.some((x: any) => x.id === slotId)) setSlotId(null)
+      if (dayKey && !fresh.some((x: any) => cairoSlot(x.startsAt, 'en').key === dayKey)) setDayKey(null)
+      return fresh
+    } catch (e) {
+      console.error('Could not refresh times:', e)
+      setErr(bookingErrorMessage(e, t))
+      return null
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   // "Single session" is always offered; the rest are the specialist's real packages.
   const rate: number = spData?.rateEgp || 0
@@ -207,7 +231,7 @@ export default function Booking() {
   const wasWhen = reschedTarget ? cairoSlot(reschedTarget.startsAt, lang).label : null
 
   const next = () => {
-    if (step === 1 && !chosen) return setErr(t('booking.choose_time_first', 'Choose a time to continue.'))
+    if (step === 1 && !chosen) return // the button is disabled until a time is picked
     setErr('')
     setStep(step + 1)
   }
@@ -221,10 +245,27 @@ export default function Booking() {
       try {
         await api.rescheduleBooking(reschedBookingId!, chosen.id)
         nav('/app/bookings', { state: { notice: 'rescheduled' } })
-      } catch (e) {
-        setErr(bookingErrorMessage(e, t))
+      } catch (e: any) {
         setMoving(false)
+        if (SLOT_ERRORS.has(e?.code)) {
+          // Someone took this time while the page was open: say so, refresh the grid, pick again.
+          await refreshSlots()
+          setSlotId(null)
+          setStep(1)
+        }
+        setErr(bookingErrorMessage(e, t))
       }
+      return
+    }
+    // Check the time is still free before sending the client to pay.
+    setMoving(true)
+    const fresh = await refreshSlots()
+    setMoving(false)
+    if (!fresh) return
+    if (!fresh.some((x: any) => x.id === chosen.id)) {
+      setSlotId(null)
+      setStep(1)
+      setErr(bookingErrorMessage({ code: 'SLOT_TAKEN' }, t))
       return
     }
     // Everything the checkout needs travels in the address, so a refresh or a shared link keeps it.
@@ -267,7 +308,7 @@ export default function Booking() {
       )}
 
       <div className="grid lg:grid-cols-[1fr_360px] gap-8 items-start">
-        <div>
+        <div className="min-w-0">
           {step === 0 && (
             <div>
               <h2 className="h-display text-[28px]" style={{ letterSpacing: '-0.025em' }}>{t('booking.choose_package', 'Choose a package')}</h2>
@@ -325,8 +366,23 @@ export default function Booking() {
                 {resched ? t('booking.pick_new_time', 'Pick a new time') : t('booking.pick_date_time', 'Pick a date and time')}
               </h2>
               <p className="text-ink-2 mt-1 flex items-center gap-2"><Info size={16} aria-hidden /> {t('booking.cairo_time', 'All times are Cairo time.')}</p>
+              {serverSlots.length > 0 && (
+                <p className="mt-1 text-[15px] font-semibold">{fmt(t('booking.next_free', 'Next free time: {when}'), { when: cairoSlot(serverSlots[0].startsAt, lang).label })}</p>
+              )}
               {days.length === 0 ? (
-                <p className="text-ink-2 mt-6">{fmt(t('booking.no_times', '{name} has no free times right now. Check back soon.'), { name: s.name })}</p>
+                <Card className="mt-6 p-4 sm:p-8">
+                  <EmptyState
+                    title={fmt(t('booking.no_times_title', '{name} has no free times right now'), { name: s.name })}
+                    text={t('booking.no_times_text', 'New times open every day. Try again in a moment, or tell us and we will help you get a session.')}
+                    action={
+                      <div className="flex flex-col items-stretch gap-2 w-full max-w-xs mx-auto">
+                        <Btn onClick={refreshSlots} disabled={refreshing}>{refreshing ? t('booking.refreshing', 'Checking...') : t('booking.refresh_times', 'Check again')}</Btn>
+                        <Btn to="/app/my-specialists" variant="secondary">{t('booking.back_team', 'Back to my specialists')}</Btn>
+                        <Btn variant="ghost" className="underline" onClick={() => setSupportOpen(true)}>{t('booking.contact_support', 'Contact support')}</Btn>
+                      </div>
+                    }
+                  />
+                </Card>
               ) : (
                 <>
                   <div role="radiogroup" aria-label={t('booking.date', 'Date')} className="mt-5 grid grid-cols-4 sm:grid-cols-7 gap-2">
@@ -365,6 +421,7 @@ export default function Booking() {
                   )}
                 </>
               )}
+              {!chosen && days.length > 0 && <p id="time-hint" className="text-ink-2 text-[14px] mt-4">{t('booking.choose_time_first', 'Choose a time to continue.')}</p>}
               {err && <p role="alert" className="text-bad font-semibold text-[14px] mt-3">{err}</p>}
             </div>
           )}
@@ -404,7 +461,7 @@ export default function Booking() {
               <Btn variant="secondary" onClick={() => setStep(step - 1)}><Back size={18} aria-hidden /> {t('booking.back', 'Back')}</Btn>
             ) : <span />}
             {step < 2 ? (
-              <Btn onClick={next}>{t('booking.continue', 'Continue')} <Forward size={18} aria-hidden /></Btn>
+              <Btn onClick={next} disabled={step === 1 && !chosen} aria-describedby={step === 1 && !chosen ? 'time-hint' : undefined}>{t('booking.continue', 'Continue')} <Forward size={18} aria-hidden /></Btn>
             ) : (
               <Btn onClick={confirm} disabled={moving || (!resched && quote === undefined)}>
                 {resched ? (moving ? t('booking.moving', 'Moving your session...') : t('booking.confirm_new_time', 'Confirm new time')) : t('booking.to_payment', 'Continue to payment')} <Forward size={18} aria-hidden />
@@ -455,6 +512,7 @@ export default function Booking() {
           <Link to="/app/my-specialists" className="inline-flex min-h-11 items-center mt-3 text-[15px] font-semibold underline underline-offset-4">{t('booking.back_team', 'Back to my specialists')}</Link>
         </aside>
       </div>
+      <SupportModal open={supportOpen} onClose={() => setSupportOpen(false)} initialCategory="session_dispute" />
     </div>
   )
 }
