@@ -5,7 +5,7 @@ import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
 
 export default function FinancePayouts() {
-  const { t, lang } = useLanguage()
+  const { t } = useLanguage()
   const [state, setState] = useState<DemoState>('loading')
   const [specialists, setSpecialists] = useState<any[]>([])
   const [history, setHistory] = useState<any[]>([])
@@ -39,6 +39,11 @@ export default function FinancePayouts() {
     .filter((h) => h.status === 'paid')
     .reduce((sum, h) => sum + (h.net_payout_egp || 0), 0)
 
+  const typeLabel = (type: string) =>
+    type === 'trainer' ? t('users.type_trainer', 'Personal trainer (Move)')
+    : type === 'nutritionist' ? t('users.type_nutritionist', 'Dietitian (Eat)')
+    : type === 'physical_therapist' ? t('users.type_pt', 'Physical therapist (Recover)')
+    : type
   const pct = rate == null ? '—' : `${Math.round(rate * 100)}%`
   const totalDebit = specialists.reduce((sum, s) => sum + (s.debitAmount || 0), 0)
   const totalPending = specialists.reduce((sum, s) => sum + (s.pendingAmount || 0), 0)
@@ -159,7 +164,7 @@ export default function FinancePayouts() {
                     )}
                   </td>
                   <td className="py-3.5 px-5 capitalize text-ink-2">
-                    {sp.type.replace('_', ' ')}
+                    {typeLabel(sp.type)}
                   </td>
                   <td className="py-3.5 px-5 font-semibold">
                     {sp.completedSessions}
@@ -270,7 +275,7 @@ export default function FinancePayouts() {
             <p className="text-[14px] text-ink-2">
               {t('finance.settle_desc', 'Transfer settlement for {name} ({type}).')
                 .replace('{name}', selectedSpecialist.name)
-                .replace('{type}', selectedSpecialist.type.replace('_', ' '))}
+                .replace('{type}', typeLabel(selectedSpecialist.type))}
             </p>
 
             <div className="bg-paper p-4 rounded-xl space-y-2 text-[14px]">
