@@ -18,6 +18,7 @@ import { notify } from '../services/notify.js'
 import { PAYMENT_METHODS, cancelBookingWithRefund } from '../services/payments.js'
 import { CANCEL_WINDOW_HOURS, isChangeable } from '../services/pricing.js'
 import { BOOKING_SELECT, createBooking, formatBooking, getBookingView, normalizeSessionType } from '../services/booking.js'
+import { loadSessionBooking, sessionPayload, sessionSide } from '../services/sessionRoom.js'
 
 const router = Router()
 
@@ -325,64 +326,23 @@ router.patch('/:id/reschedule', requireAuth, requireRole('client'), validate(res
 
 /**
  * GET /api/bookings/:id/session
- * Session room details for client or specialist (mock video room).
+ * Session room details and phase for the client, the specialist or an admin (mock room, no video provider).
  */
 router.get('/:id/session', requireAuth, (req, res) => {
-  const userId = req.user.id
-  const bookingId = Number(req.params.id)
-
-  const booking = db
-    .prepare(
-      `SELECT 
-        b.id,
-        b.client_id,
-        b.specialist_id,
-        b.session_type,
-        b.notes,
-        s.starts_at,
-        s.ends_at,
-        cu.name AS client_name,
-        su.name AS specialist_name,
-        sp.type AS specialist_type
-      FROM bookings b
-      JOIN availability_slots s ON s.id = b.slot_id
-      JOIN users cu ON cu.id = b.client_id
-      JOIN users su ON su.id = b.specialist_id
-      JOIN specialists sp ON sp.user_id = b.specialist_id
-      WHERE b.id = ?`
-    )
-    .get(bookingId)
+  const booking = loadSessionBooking(Number(req.params.id))
 
   if (!booking) {
     return res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Booking not found.' } })
   }
 
-  // Requester must be either the client or the specialist
-  if (booking.client_id !== userId && booking.specialist_id !== userId && req.user.role !== 'admin') {
+  // Requester must be the client, the specialist or an admin
+  if (!sessionSide(booking, req.user)) {
     return res.status(403).json({ error: { code: 'FORBIDDEN', message: 'Access to this session is restricted.' } })
   }
 
-  res.json({
-    data: {
-      session: {
-        bookingId: booking.id,
-        startsAt: booking.starts_at,
-        endsAt: booking.ends_at,
-        sessionType: booking.session_type,
-        roomUrl: `https://meet.rebound.internal/room-${booking.id}`,
-        specialist: {
-          id: booking.specialist_id,
-          name: booking.specialist_name,
-          type: booking.specialist_type,
-        },
-        client: {
-          id: booking.client_id,
-          name: booking.client_name,
-        },
-        notes: booking.notes || '',
-      },
-    },
-  })
+  // phase says whether it can be joined: early | open | ended | cancelled | pending.
+  // Presence, notes and chat live in /api/sessions/:bookingId/*.
+  res.json({ data: { session: sessionPayload(booking) } })
 })
 
 export default router

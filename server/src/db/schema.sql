@@ -163,6 +163,34 @@ CREATE UNIQUE INDEX idx_bookings_active_slot
   ON bookings (slot_id) WHERE status IN ('pending', 'confirmed');
 
 -- ---------------------------------------------------------------------
+-- Session room (mock video/chat): presence and in-session notes
+-- ---------------------------------------------------------------------
+-- One row per person per booking. last_seen_at is refreshed by a heartbeat while the
+-- room page is open; left_at is set when they leave. joined_at is the first join.
+CREATE TABLE session_presence (
+  booking_id   INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  joined_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  left_at      TEXT,
+  PRIMARY KEY (booking_id, user_id)
+);
+
+-- Things typed in the room: shared notes (kind 'note') and chat messages (kind 'chat').
+-- A specialist's note is also copied into the client's notes (note_id) so it shows up
+-- in their record; chat messages stay in the room only.
+CREATE TABLE session_notes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  author_id  INTEGER NOT NULL REFERENCES users(id),
+  kind       TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('note', 'chat')),
+  body       TEXT NOT NULL,
+  note_id    INTEGER REFERENCES notes(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX idx_session_notes_booking ON session_notes (booking_id, id);
+
+-- ---------------------------------------------------------------------
 -- Plans (one active plan per client per service)
 -- ---------------------------------------------------------------------
 CREATE TABLE plans (

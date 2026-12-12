@@ -246,9 +246,45 @@ Content-Type: application/json
 PATCH {{baseUrl}}/api/bookings/{{createBooking.response.body.data.booking.id}}/cancel
 Authorization: Bearer {{loginSara.response.body.data.token}}
 
-### 30. Get session mock info
+### 30. Get session info (phase: early | open | ended | cancelled | pending)
 GET {{baseUrl}}/api/bookings/1/session
 Authorization: Bearer {{loginSara.response.body.data.token}}
+
+### 30a. Which booking can I join right now? (run: npm run dev:session first)
+GET {{baseUrl}}/api/sessions/current
+Authorization: Bearer {{loginSara.response.body.data.token}}
+
+### 30b. Join the room (409 TOO_EARLY / SESSION_ENDED outside the window, 403 for strangers)
+POST {{baseUrl}}/api/sessions/1/join
+Authorization: Bearer {{loginSara.response.body.data.token}}
+Content-Type: application/json
+
+{}
+
+### 30c. Heartbeat + presence, notes and chat (the room polls this every 4 seconds)
+POST {{baseUrl}}/api/sessions/1/heartbeat
+Authorization: Bearer {{loginSara.response.body.data.token}}
+Content-Type: application/json
+
+{}
+
+### 30d. Add a shared note (kind "chat" sends a chat message instead)
+POST {{baseUrl}}/api/sessions/1/notes
+Authorization: Bearer {{loginSara.response.body.data.token}}
+Content-Type: application/json
+
+{ "body": "My knee felt stiff after Tuesday", "kind": "note" }
+
+### 30e. Read-only status (admins may look too)
+GET {{baseUrl}}/api/sessions/1/status
+Authorization: Bearer {{loginSara.response.body.data.token}}
+
+### 30f. Leave the room
+POST {{baseUrl}}/api/sessions/1/leave
+Authorization: Bearer {{loginSara.response.body.data.token}}
+Content-Type: application/json
+
+{}
 
 # ==============================================================================
 # Phase 4: Today, Plans, Completions & Progress
