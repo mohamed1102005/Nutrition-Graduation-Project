@@ -1,24 +1,70 @@
 import { lazy, Suspense, type ComponentType } from 'react'
 import { routerBasename } from './basePath'
-import { createBrowserRouter, Navigate, useRouteError, isRouteErrorResponse } from 'react-router'
+import { createBrowserRouter, Navigate, Outlet, useOutletContext, useRouteError, isRouteErrorResponse } from 'react-router'
 import { NotFoundState, Btn, Card } from './ui'
 import { RoleOnly } from './components/auth/RoleOnly'
 import { RequireAuth } from './components/auth/RequireAuth'
 import { useLanguage } from './context/LanguageContext'
 export { RequireAuth }
 
-const PageFallback = () => (
-  <div className="flex items-center justify-center min-h-[40vh] p-8">
-    <div className="size-8 rounded-full border-2 border-line border-t-ink animate-spin" role="status" aria-label="Loading page" />
-  </div>
-)
+const PageFallback = () => {
+  const { t } = useLanguage()
+  return (
+    <div className="flex items-center justify-center min-h-[40vh] p-8">
+      <div className="size-8 rounded-full border-2 border-line border-t-ink animate-spin" role="status" aria-label={t('common.loading', 'Loading...')} />
+    </div>
+  )
+}
+
+// A page chunk can fail to load right after Vite re-optimises its dependencies or reloads, or when a new
+// deploy replaced the old files. Retry once; if it still fails, reload the whole page once. The time of that
+// reload is kept in sessionStorage and a second one is refused within the window, so a chunk that is really
+// gone ends in the error screen instead of a reload loop. (Other chunks loading fine says nothing about it,
+// so a success must not reset the guard.)
+const CHUNK_RELOAD_FLAG = 'rebound_chunk_reload'
+const CHUNK_RELOAD_WINDOW_MS = 30_000
+const CHUNK_ERROR = /dynamically imported module|Importing a module script failed|Outdated Optimize Dep|ChunkLoadError|Loading chunk .* failed/i
+const isChunkError = (e: unknown) => CHUNK_ERROR.test(`${(e as any)?.name ?? ''} ${(e as any)?.message ?? e ?? ''}`)
+
+const reloadOnce = (): boolean => {
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_FLAG)) || 0
+    if (Date.now() - last < CHUNK_RELOAD_WINDOW_MS) return false
+    sessionStorage.setItem(CHUNK_RELOAD_FLAG, String(Date.now()))
+  } catch {
+    return false // no sessionStorage: can't guard against a loop, so don't reload
+  }
+  window.location.reload()
+  return true
+}
+
+async function importWithRetry<M>(factory: () => Promise<M>): Promise<M> {
+  try {
+    return await factory()
+  } catch (first) {
+    if (!isChunkError(first)) throw first
+    await new Promise((r) => setTimeout(r, 400))
+    try {
+      return await factory()
+    } catch (second) {
+      // Stay on the loading state while the page reloads instead of flashing the error screen.
+      if (isChunkError(second) && reloadOnce()) return new Promise<M>(() => {})
+      throw second
+    }
+  }
+}
+
+// Production builds report a failed preload through this event.
+window.addEventListener('vite:preloadError', (e) => {
+  if (reloadOnce()) e.preventDefault()
+})
 
 const load = <T extends ComponentType<any>>(
   factory: () => Promise<{ default: T } | { [key: string]: T }>,
   namedExport?: string
 ) => {
   const LazyComp = lazy(async () => {
-    const mod = await factory()
+    const mod = await importWithRetry(factory)
     const Component = namedExport ? (mod as any)[namedExport] : ((mod as any).default || mod)
     return { default: Component }
   })
@@ -74,28 +120,31 @@ const NotFound = () => <NotFoundState full />
 type RoleName = 'Client' | 'Specialist' | 'Admin' | 'Finance' | 'OrgAdmin'
 const only = (role: RoleName | RoleName[], C: ComponentType<any>) => () => <RoleOnly role={role}><C /></RoleOnly>
 
-export function RouteErrorBoundary() {
+export function RouteErrorBoundary({ compact = false }: { compact?: boolean } = {}) {
   const error = useRouteError()
   const { t } = useLanguage()
-  const msg = isRouteErrorResponse(error)
+  const chunkFailed = isChunkError(error)
+  const msg = chunkFailed
+    ? t('error.chunk_text', 'Part of the app could not be loaded. This usually happens right after an update or a restart. Reload the page to continue; you stay signed in.')
+    : isRouteErrorResponse(error)
     ? `${error.status} ${error.statusText}`
     : error instanceof Error
     ? error.message
     : t('error.unexpected', 'An unexpected application error occurred')
 
   return (
-    <div className="min-h-screen bg-paper grid place-items-center p-6 text-center">
+    <div className={`${compact ? 'min-h-[50vh]' : 'min-h-screen bg-paper'} grid place-items-center p-6 text-center`}>
       <Card className="max-w-md w-full p-8">
         <div className="size-12 rounded-2xl bg-danger-tint text-danger grid place-items-center mx-auto mb-4 font-bold text-xl">
           !
         </div>
-        <h2 className="text-xl font-bold text-ink">{t('error.title', 'Something went wrong')}</h2>
+        <h2 className="text-xl font-bold text-ink">{chunkFailed ? t('error.chunk_title', 'This page could not be loaded') : t('error.title', 'Something went wrong')}</h2>
         <p className="text-ink-2 text-sm mt-2 mb-6">
           {msg}
         </p>
         <div className="flex gap-3 justify-center">
           <Btn variant="secondary" onClick={() => window.location.reload()}>
-            {t('error.try_again', 'Try again')}
+            {chunkFailed ? t('error.reload', 'Reload page') : t('error.try_again', 'Try again')}
           </Btn>
           <Btn to="/app">
             {t('error.back_dashboard', 'Back to dashboard')}
@@ -105,6 +154,11 @@ export function RouteErrorBoundary() {
     </div>
   )
 }
+
+// A page that fails inside the app shell shows its error there, so the navigation stays usable.
+const PageErrorBoundary = () => <RouteErrorBoundary compact />
+// A pathless layout route hands the shell's outlet context (role, ...) on to the pages below it.
+const PageLayout = () => <Outlet context={useOutletContext()} />
 
 export const router = createBrowserRouter([
   {
@@ -134,6 +188,10 @@ export const router = createBrowserRouter([
     ),
     children: [
       { index: true, element: <Navigate to="today" replace /> },
+      {
+        Component: PageLayout,
+        ErrorBoundary: PageErrorBoundary,
+        children: [
       { path: 'today', Component: Today },
       { path: 'account', Component: Account },
       // The specialist marketplace is gone: teams are assigned, so the old list sends clients to theirs.
@@ -167,6 +225,8 @@ export const router = createBrowserRouter([
       { path: 'org/members', Component: only('OrgAdmin', OrgMembers) },
       { path: 'org/specialists', Component: only('OrgAdmin', OrgSpecialists) },
       { path: 'org/billing', Component: only('OrgAdmin', OrgBilling) },
+        ],
+      },
     ],
   },
   {

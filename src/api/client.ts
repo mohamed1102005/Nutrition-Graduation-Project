@@ -1,14 +1,16 @@
 // client.ts — Frontend API client for Rebound Express backend.
 //
 // Handles baseURL resolution from VITE_API_URL, attaches Bearer token,
-// and automatically handles 401 Unauthorized by clearing credentials and
-// redirecting to login.
+// and reports a rejected session (401) and an unreachable API to the app
+// through window events (see SESSION_EXPIRED_EVENT / NETWORK_ERROR_EVENT).
 
-import { onRoute, routeUrl } from '../basePath'
-
+// In dev with no VITE_API_URL, call the API on the same host the page was opened from (port 4000,
+// or VITE_API_PORT), so the app also works when opened through a LAN IP instead of localhost.
 // In a production build with no VITE_API_URL there is no backend to call. Never fall back to the
 // visitor's own localhost, so the demo-mode fallbacks take over instead.
-const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:4000/api' : '/__no-api__')
+const devApiBase = () =>
+  `${window.location.protocol}//${window.location.hostname}:${import.meta.env.VITE_API_PORT || 4000}/api`
+const API_BASE = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? devApiBase() : '/__no-api__')
 export const IS_DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true'
 
 export class ApiError extends Error {
@@ -205,8 +207,13 @@ export interface OrgBilling {
   invoices: OrgInvoice[]
 }
 
+// Storage can be unavailable (private mode, blocked cookies): treat that as "signed out".
 export function getToken(): string | null {
-  return localStorage.getItem('rebound_token')
+  try {
+    return localStorage.getItem('rebound_token')
+  } catch {
+    return null
+  }
 }
 
 export function setToken(token: string) {
@@ -214,13 +221,17 @@ export function setToken(token: string) {
 }
 
 export function removeToken() {
-  localStorage.removeItem('rebound_token')
-  localStorage.removeItem('rebound_user')
+  try {
+    localStorage.removeItem('rebound_token')
+    localStorage.removeItem('rebound_user')
+  } catch {
+    /* nothing stored, nothing to remove */
+  }
 }
 
 export function getStoredUser(): any | null {
-  const u = localStorage.getItem('rebound_user')
   try {
+    const u = localStorage.getItem('rebound_user')
     return u ? JSON.parse(u) : null
   } catch {
     return null
@@ -231,9 +242,25 @@ export function setStoredUser(user: any) {
   localStorage.setItem('rebound_user', JSON.stringify(user))
 }
 
+/** Fired once when the server rejects the stored token (the token is already cleared). */
+export const SESSION_EXPIRED_EVENT = 'rebound:session-expired'
+/** Fired when the API can't be reached (restarting, offline) or answers 502/503/504. */
+export const NETWORK_ERROR_EVENT = 'rebound:network-error'
+
+/** True for failures that go away on their own: the API is down or busy, not "your request is wrong". */
+export function isTransientError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false
+  return err.code === 'NETWORK_ERROR' || err.status === 0 || err.status === 429 || err.status >= 500
+}
+
+// Requests that carry credentials in the body: a 401 there means "wrong password", not "session expired".
+const isCredentialRequest = (endpoint: string) => /^\/?auth\/(login|register|forgot|reset)/.test(endpoint)
+
 export async function apiFetch<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const url = `${API_BASE}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`
-  const token = getToken()
+  const credentialRequest = isCredentialRequest(endpoint)
+  // The token this request is sent with. A 401 only concerns the session if it is still the current one.
+  const token = credentialRequest ? null : getToken()
 
   const headers = new Headers(options.headers || {})
   if (token && !headers.has('Authorization')) {
@@ -251,16 +278,22 @@ export async function apiFetch<T = any>(endpoint: string, options: RequestInit =
       headers,
     })
   } catch (err: any) {
+    // An aborted request is the caller's own doing, not a connection problem.
+    if (err?.name !== 'AbortError') window.dispatchEvent(new Event(NETWORK_ERROR_EVENT))
     throw new ApiError(err?.message || 'Network error occurred.', 'NETWORK_ERROR', 0)
   }
 
-  // Handle 401 Unauthorized globally
-  if (res.status === 401) {
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    window.dispatchEvent(new Event(NETWORK_ERROR_EVENT))
+  }
+
+  // A 401 on a request made with the current token means the session is over. Clear it once and tell the
+  // app (RequireAuth sends the user to /login and brings them back afterwards). Concurrent requests that
+  // fail the same way find the token already gone, so they don't clear or redirect again. The wrong-password
+  // 401 of the login form is not a session problem and never gets here (no token is sent).
+  if (res.status === 401 && token && getToken() === token) {
     removeToken()
-    // Avoid infinite redirect loop if already on auth page
-    if (!onRoute('/login', '/signup')) {
-      window.location.href = routeUrl('/login')
-    }
+    window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT))
   }
 
   let data: any = null

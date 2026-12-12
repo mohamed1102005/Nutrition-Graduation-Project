@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
+import { returnPath } from '../components/auth/returnPath'
 import {
   Check,
   Circle,
@@ -79,6 +80,9 @@ const emailOk = (v: string) => /^\S+@\S+\.\S+$/.test(v)
 
 export function Login() {
   const nav = useNavigate()
+  const location = useLocation()
+  // The page that sent the user here (an expired session or a deep link), so they land back on it.
+  const returnTo = returnPath(location.state, location.search)
   const { t } = useLanguage()
   const [f, setF] = useState({ email: '', password: '' })
   const [err, setErr] = useState<Record<string, string>>({})
@@ -99,20 +103,18 @@ export function Login() {
     try {
       const res = await api.login(f.email, f.password)
       const user = res.user
-      if (user.role === 'org_admin') {
-        nav('/app/org')
+      if (user.role === 'client' && user.onboardingCompleted === false) {
+        nav('/onboarding', { replace: true })
+      } else if (returnTo) {
+        nav(returnTo, { replace: true })
+      } else if (user.role === 'org_admin') {
+        nav('/app/org', { replace: true })
       } else if (user.role === 'admin') {
-        nav('/app/overview')
+        nav('/app/overview', { replace: true })
       } else if (user.role === 'finance') {
-        nav('/app/finance/overview')
-      } else if (user.role === 'specialist') {
-        nav('/app/today')
+        nav('/app/finance/overview', { replace: true })
       } else {
-        if (user.onboardingCompleted === false) {
-          nav('/onboarding')
-        } else {
-          nav('/app/today')
-        }
+        nav('/app/today', { replace: true })
       }
     } catch (error: any) {
       setErr({

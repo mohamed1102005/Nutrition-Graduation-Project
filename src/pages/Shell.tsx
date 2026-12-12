@@ -7,7 +7,8 @@ import { SupportModal } from '../components/support/SupportModal'
 import { useLanguage } from '../context/LanguageContext'
 import WaitingForApproval from './specialist/WaitingForApproval'
 
-import { RoleOnly, type Role, type RoleContextType } from '@/components/auth/RoleOnly'
+import { RoleOnly, roleFromUser, homeFor, type Role, type RoleContextType } from '@/components/auth/RoleOnly'
+import { useAuth } from '@/components/auth/AuthContext'
 export { RoleOnly, type Role }
 
 type Ctx = RoleContextType
@@ -52,7 +53,7 @@ const getNavItems = (t: (key: string, fallback?: string) => string) => ({
   ],
 })
 
-import { api, IS_DEMO_MODE, getStoredUser, getToken, removeToken } from '../api'
+import { api, IS_DEMO_MODE } from '../api'
 
 type DemoAccountKey = 'Client' | 'OrgMember' | 'Specialist' | 'Admin' | 'Finance' | 'OrgAdmin'
 
@@ -68,9 +69,13 @@ const DEMO_ACCOUNTS: Record<DemoAccountKey, { label: string; email: string; pass
 function RoleSwitch({
   activeKey,
   onSelect,
+  busyKey,
+  error,
 }: {
   activeKey: DemoAccountKey
   onSelect: (key: DemoAccountKey) => void
+  busyKey: DemoAccountKey | null
+  error: string
 }) {
   if (!IS_DEMO_MODE) return null
   return (
@@ -84,7 +89,8 @@ function RoleSwitch({
             role="radio"
             aria-checked={activeKey === k}
             onClick={() => onSelect(k)}
-            className={`min-h-10 px-2 rounded-xl text-[12px] font-semibold cursor-pointer transition-colors truncate ${
+            disabled={busyKey !== null}
+            className={`min-h-10 px-2 rounded-xl text-[12px] font-semibold cursor-pointer transition-colors truncate disabled:cursor-wait ${busyKey === k ? 'opacity-60 ' : ''}${
               activeKey === k ? 'bg-white text-ink ring-1 ring-line' : 'text-ink-2 hover:text-ink'
             }`}
             title={DEMO_ACCOUNTS[k].label}
@@ -93,6 +99,7 @@ function RoleSwitch({
           </button>
         ))}
       </div>
+      {error && <p role="alert" className="mt-2 text-[13px] font-semibold text-bad">{error}</p>}
     </div>
   )
 }
@@ -118,26 +125,13 @@ function Pop({ open, onClose, children, className = '' }: { open: boolean; onClo
   )
 }
 
-const roleFromUser = (u: any): Role => {
-  if (u?.role === 'org_admin') return 'OrgAdmin'
-  if (u?.role === 'admin') return 'Admin'
-  if (u?.role === 'finance') return 'Finance'
-  if (u?.role === 'specialist') return 'Specialist'
-  return 'Client'
-}
-
-const DEMO_USERS: Record<Role, { id: number; name: string; email: string; role: string }> = {
-  Client: { id: 1, name: 'Sara Hassan', email: 'sara@demo.com', role: 'client' },
-  Specialist: { id: 2, name: 'Dr. Mona Fathy', email: 'mona@demo.com', role: 'specialist' },
-  Admin: { id: 3, name: 'Admin team', email: 'admin@demo.com', role: 'admin' },
-  Finance: { id: 4, name: 'Tamer Fahmy', email: 'finance@demo.com', role: 'finance' },
-  OrgAdmin: { id: 10, name: 'Apex Admin', email: 'admin@apex.com', role: 'org_admin' },
-}
-
 export default function Shell() {
   const { t, isRtl, lang, toggleLang } = useLanguage()
-  const [currentUser, setCurrentUser] = useState<any>(getStoredUser())
-  const [role, setRole] = useState<Role>(roleFromUser(getStoredUser()))
+  // RequireAuth has already confirmed who is signed in. The role comes from that user and nowhere else.
+  const { user: currentUser, setUser: setCurrentUser } = useAuth()
+  const role: Role = roleFromUser(currentUser)
+  const [switchBusy, setSwitchBusy] = useState<DemoAccountKey | null>(null)
+  const [switchError, setSwitchError] = useState('')
   const navs = getNavItems(t)
   const allNav = [
     ...navs.Client,
@@ -167,7 +161,6 @@ export default function Shell() {
   const go = useNavigate()
 
   const loadNotifications = () => {
-    if (!getToken()) return
     api.getNotifications()
       .then((res) => { setNotifications(res.notifications); setUnread(res.unreadCount) })
       .catch(() => {})
@@ -177,7 +170,7 @@ export default function Shell() {
     const timer = setInterval(loadNotifications, 60000)
     return () => clearInterval(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [role])
+  }, [currentUser?.id])
 
   const markAllRead = () => {
     api.markAllNotificationsRead().then(loadNotifications).catch(() => {})
@@ -206,12 +199,6 @@ export default function Shell() {
   const title = isSpecialistPending
     ? t('nav.verification_title', 'Specialist Verification')
     : ([...allNav].sort((x, y) => y.to.length - x.to.length).find((n) => loc.pathname.startsWith(n.to))?.label ?? 'Rebound')
-  const home = (r: Role) => {
-    if (r === 'OrgAdmin') return '/app/org'
-    if (r === 'Admin') return '/app/overview'
-    if (r === 'Finance') return '/app/finance/overview'
-    return '/app/today'
-  }
 
   // Derive demo account key
   const activeDemoKey: DemoAccountKey =
@@ -227,66 +214,28 @@ export default function Shell() {
       ? 'Specialist'
       : 'Client'
 
-  const changeRoleByKey = async (key: DemoAccountKey) => {
+  // Demo builds only. Really signs in as the chosen demo account; the role then follows from that
+  // user. If the login fails the current account (and its token) stay exactly as they were.
+  const switchAccount = async (key: DemoAccountKey): Promise<string | null> => {
     const acc = DEMO_ACCOUNTS[key]
-    if (IS_DEMO_MODE) {
-      try {
-        const res = await api.login(acc.email, acc.pass)
-        setCurrentUser(res.user)
-      } catch {
-        setCurrentUser(DEMO_USERS[acc.role])
-      }
-    } else {
-      setCurrentUser(DEMO_USERS[acc.role])
-    }
-    setRole(acc.role)
-    go(home(acc.role))
-  }
-
-  const changeRole = async (r: Role) => {
-    if (r === 'OrgAdmin') {
-      await changeRoleByKey('OrgAdmin')
-    } else {
-      await changeRoleByKey(r as DemoAccountKey)
+    setSwitchBusy(key)
+    setSwitchError('')
+    try {
+      const res = await api.login(acc.email, acc.pass)
+      setCurrentUser(res.user)
+      go(res.user.role === 'client' && res.user.onboardingCompleted === false ? '/onboarding' : homeFor(roleFromUser(res.user)))
+      return null
+    } catch (err: any) {
+      const message = `${t('auth.switch_failed', 'Could not switch account. You are still signed in as before.')}${err?.message ? ` (${err.message})` : ''}`
+      setSwitchError(message)
+      return message
+    } finally {
+      setSwitchBusy(null)
     }
   }
+  const switchRole = (r: Role) => switchAccount(r as DemoAccountKey)
 
-  useEffect(() => {
-    const initAuth = async () => {
-      const token = getToken()
-      if (token) {
-        try {
-          const user = await api.getMe()
-          // A client who has not finished onboarding has no profile for specialists to work with.
-          if (user?.role === 'client' && user.onboardingCompleted === false) {
-            go('/onboarding', { replace: true })
-            return
-          }
-          setCurrentUser(user)
-          setRole(roleFromUser(user))
-          return
-        } catch {
-          removeToken()
-        }
-      }
-      if (IS_DEMO_MODE) {
-        try {
-          const res = await api.login('sara@demo.com', 'demo1234')
-          setCurrentUser(res.user)
-          setRole(roleFromUser(res.user))
-        } catch {
-          const initialRole = role || 'Client'
-          setCurrentUser(DEMO_USERS[initialRole])
-          setRole(initialRole)
-        }
-      } else {
-        go('/login', { replace: true })
-      }
-    }
-    initAuth()
-  }, [])
-
-  const name = currentUser?.name || (role === 'Client' ? 'Sara Hassan' : role === 'Specialist' ? 'Dr. Mona Fathy' : role === 'Finance' ? 'Tamer Fahmy' : 'Admin team')
+  const name: string = currentUser?.name || currentUser?.email || ''
   const initials =
     name
       .replace(/^(Dr\.|Coach)\s+/i, '')
@@ -294,7 +243,7 @@ export default function Shell() {
       .filter(Boolean)
       .slice(0, 2)
       .map((w: string) => w[0]?.toUpperCase())
-      .join('') || (role === 'Specialist' ? 'MF' : role === 'Finance' ? 'TF' : role === 'Admin' ? 'AD' : 'SH')
+      .join('') || '·'
 
   useEffect(() => {
     setMore(false)
@@ -309,7 +258,7 @@ export default function Shell() {
         Skip to main content
       </a>
       <aside className={`hidden lg:flex fixed inset-y-0 ${isRtl ? 'right-0 border-l' : 'left-0 border-r'} w-[248px] bg-paper border-line flex-col p-4 z-30`}>
-        <Link to={home(role)} className="px-3 h-12 flex items-center" aria-label="Rebound">
+        <Link to={homeFor(role)} className="px-3 h-12 flex items-center" aria-label="Rebound">
           <Wordmark />
         </Link>
         <nav className="mt-6 flex flex-col gap-0.5" aria-label="App">
@@ -325,14 +274,14 @@ export default function Shell() {
           ))}
         </nav>
         <div className="mt-auto">
-          {showSwitcher && <RoleSwitch activeKey={activeDemoKey} onSelect={changeRoleByKey} />}
+          {showSwitcher && <RoleSwitch activeKey={activeDemoKey} onSelect={switchAccount} busyKey={switchBusy} error={switchError} />}
         </div>
       </aside>
 
       <div className={isRtl ? 'lg:pr-[248px]' : 'lg:pl-[248px]'}>
         <header className="sticky top-0 z-20 bg-paper border-b border-line h-16 px-5 lg:px-10 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <Link to={home(role)} className="lg:hidden" aria-label="Rebound">
+            <Link to={homeFor(role)} className="lg:hidden" aria-label="Rebound">
               <span className="flex gap-[3px] items-end h-6" aria-hidden>
                 <span className="w-[7px] h-6 rounded-full bg-move" />
                 <span className="w-[7px] h-4 rounded-full bg-eat" />
@@ -466,7 +415,7 @@ export default function Shell() {
               }}
             />
           ) : (
-            <Outlet context={{ role, setRole: changeRole }} />
+            <Outlet context={{ role, switchRole: IS_DEMO_MODE ? switchRole : undefined } satisfies RoleContextType} />
           )}
         </main>
       </div>
@@ -531,7 +480,7 @@ export default function Shell() {
             </div>
 
             <div className="mt-auto pt-6">
-              {showSwitcher && <RoleSwitch activeKey={activeDemoKey} onSelect={changeRoleByKey} />}
+              {showSwitcher && <RoleSwitch activeKey={activeDemoKey} onSelect={switchAccount} busyKey={switchBusy} error={switchError} />}
               {IS_DEMO_MODE && (
                 <button
                   type="button"
