@@ -155,7 +155,7 @@ async function run() {
     // ── 2. Damaged / old stored drafts ──────────────────────────────────
     console.log('--- stored drafts ---')
     const putDraft = (clientId, output) =>
-      Number(db.prepare("INSERT INTO ai_plan_requests (client_id, input_json, output_json, provider, status) VALUES (?, '{}', ?, 'fallback', 'generated')").run(clientId, output).lastInsertRowid)
+      Number(db.prepare("INSERT INTO ai_plan_requests (client_id, input_json, output_json, provider, status, created_at) VALUES (?, '{}', ?, 'fallback', 'generated', '2020-01-01T00:00:00Z')").run(clientId, output).lastInsertRowid)
     for (const [label, body] of [
       ['not JSON', '{oops'],
       ['null', 'null'],

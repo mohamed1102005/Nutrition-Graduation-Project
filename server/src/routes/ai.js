@@ -15,7 +15,7 @@ import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
 import { generatePlan, aiConfig, warnIfAiNotConfigured } from '../services/aiPlanner.js'
-import { normalizeMealType, normalizeGoal } from '../services/planSafety.js'
+import { normalizeMealType, normalizeGoal, parseDiet } from '../services/planSafety.js'
 import { asyncHandler } from '../utils/asyncHandler.js'
 import { notify } from '../services/notify.js'
 
@@ -79,6 +79,12 @@ function specialistsByField(clientId) {
   return out
 }
 
+/** How strict a diet is: vegan > vegetarian > pescatarian > anything else. */
+function strictness(diet) {
+  const d = parseDiet(diet)
+  return d.vegan ? 3 : d.vegetarian ? 2 : d.pescatarian ? 1 : 0
+}
+
 const fieldsWithout = (byField) => FIELDS.filter((f) => byField[f] == null)
 
 function usageToday(clientId) {
@@ -127,7 +133,7 @@ const generatePlanRequestSchema = z.object({
  */
 router.get('/status', (req, res) => {
   const clientId = req.user.id
-  const profile = db.prepare('SELECT goal FROM client_profiles WHERE user_id = ?').get(clientId)
+  const profile = db.prepare('SELECT goal, diet_style FROM client_profiles WHERE user_id = ?').get(clientId)
   res.json({
     data: {
       consent: consentState(clientId),
@@ -136,6 +142,7 @@ router.get('/status', (req, res) => {
       usage: usageToday(clientId),
       fieldsWithoutSpecialist: fieldsWithout(specialistsByField(clientId)),
       profileGoal: normalizeGoal(profile?.goal),
+      profileDiet: profile?.diet_style ?? null,
     },
   })
 })
@@ -188,6 +195,9 @@ router.post('/plan', validate(generatePlanRequestSchema), asyncHandler(async (re
     input.goal = input.goal || profile.goal
     input.daysPerWeek = input.daysPerWeek || profile.days_per_week
     input.diet = input.diet || profile.diet_style
+    // Like injuries, a registered restriction cannot be switched off from the form: "No restriction" on the
+    // page does not undo a vegan or vegetarian profile.
+    if (strictness(profile.diet_style) > strictness(input.diet)) input.diet = profile.diet_style
     input.allergies = input.allergies !== undefined ? input.allergies : profile.allergies
     input.dislikedFoods = input.dislikedFoods !== undefined ? input.dislikedFoods : profile.disliked_foods
   }
