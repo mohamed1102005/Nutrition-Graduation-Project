@@ -65,6 +65,7 @@ export function getFinanceMetrics() {
     commissionEarned: earnings.commission,
     specialistDisbursed: earnings.paid,
     specialistPending: earnings.owed,
+    specialistDebit: earnings.debit,
     netPlatformProfit,
     activeSubscribers: subStats.activeCount,
     completedSessions: earnings.sessions,

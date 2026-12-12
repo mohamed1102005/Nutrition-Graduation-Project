@@ -158,10 +158,10 @@ async function run() {
     // Settle: pays exactly what is owed, and cannot be paid twice
     const owed = karimPage.owed
     assert.ok(owed > 0)
-    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: karimId })
+    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: karimId, expectedAmount: owed })
     assert.strictEqual(r.status, 201)
     assert.strictEqual(r.json.data.payout.net_payout_egp, owed)
-    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: karimId })
+    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: karimId, expectedAmount: owed })
     assert.strictEqual(r.status, 409)
     assert.strictEqual(r.json.error.code, 'NOTHING_TO_SETTLE')
     const settled = (await call('GET', '/specialist/earnings', karim.token)).json.data
@@ -175,7 +175,7 @@ async function run() {
     const tarekPage = (await call('GET', '/specialist/earnings', tarek.token)).json.data
     assert.strictEqual(tarekPage.paidByPlatform, false)
     assert.strictEqual(tarekPage.totals.net, 0)
-    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: tarek.user.id })
+    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: tarek.user.id, expectedAmount: 0 })
     assert.strictEqual(r.status, 404)
     r = await call('PUT', '/account/specialist-profile', tarek.token, { rateEgp: 500 })
     assert.strictEqual(r.status, 403)

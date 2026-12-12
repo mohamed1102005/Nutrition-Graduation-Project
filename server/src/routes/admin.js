@@ -19,13 +19,15 @@ import { getFinanceMetrics } from '../services/financeSummary.js'
 import { listOrgInvoices } from '../services/orgBilling.js'
 import { cancelUpcomingForSpecialist } from '../services/bookingLifecycle.js'
 import { replaceUnavailableSpecialist } from '../services/careTeam.js'
+import { setUserStatus } from '../services/accountStatus.js'
+import { audit, auditUnrecorded, listAudit } from '../services/adminAudit.js'
 import { generateDefaultSlotsForSpecialist } from '../services/slots.js'
 import { mapTypeToField } from './org.js'
 
 const router = Router()
 
 // All routes require the admin role
-router.use(requireAuth, requireRole('admin'))
+router.use(requireAuth, requireRole('admin'), auditUnrecorded)
 
 // Helper: initials
 function getInitials(name = '') {
@@ -232,30 +234,17 @@ router.patch('/users/:id/status', validate(updateUserStatusSchema), (req, res) =
   const userId = Number(req.params.id)
   const { status } = req.body
 
-  const existing = db.prepare(`SELECT id, name, email, role, status FROM users WHERE id = ?`).get(userId)
-  if (!existing) return notFound(res, 'User not found.')
-
-  if (userId === req.user.id && status === 'suspended') {
-    return forbidden(res, 'SELF_SUSPEND', 'You cannot suspend your own account.')
+  const result = setUserStatus({ userId, status, actorId: req.user.id })
+  if (!result.ok) {
+    return res.status(result.status).json({ error: { code: result.code, message: result.message } })
   }
-  if (existing.role === 'admin' && status === 'suspended') {
-    const otherActiveAdmins = db
-      .prepare(`SELECT COUNT(*) AS c FROM users WHERE role = 'admin' AND status = 'active' AND id != ?`)
-      .get(userId).c
-    if (otherActiveAdmins === 0) {
-      return forbidden(res, 'LAST_ADMIN', 'This is the last active admin. Create another admin first.')
-    }
-  }
+  const { user: updated, cancelledSessions } = result
 
-  db.prepare(`UPDATE users SET status = ? WHERE id = ?`).run(status, userId)
-
-  let cancelledSessions = 0
-  if (status === 'suspended' && existing.role === 'specialist') {
-    cancelledSessions = cancelUpcomingForSpecialist(userId, 'is temporarily unavailable')
-    replaceUnavailableSpecialist(userId)
-  }
-
-  const updated = db.prepare(`SELECT id, name, email, role, status FROM users WHERE id = ?`).get(userId)
+  audit(req, res, status === 'suspended' ? 'user.suspended' : 'user.reactivated', { type: 'user', id: userId }, {
+    email: updated.email,
+    role: updated.role,
+    cancelledSessions,
+  })
 
   res.json({
     data: {
@@ -313,6 +302,7 @@ router.patch('/users/:id/role', validate(updateUserRoleSchema), (req, res) => {
     }
   })()
   const updated = db.prepare(`SELECT id, name, email, role, status FROM users WHERE id = ?`).get(userId)
+  audit(req, res, 'user.role_changed', { type: 'user', id: userId }, { email: updated.email, from: existing.role, to: updated.role })
 
   res.json({
     data: {
@@ -389,6 +379,7 @@ router.post('/users', validate(createUserSchema), (req, res) => {
     return db.prepare('SELECT id, name, email, role, status, created_at FROM users WHERE id = ?').get(newUserId)
   })()
 
+  audit(req, res, 'user.created', { type: 'user', id: result.id }, { email: result.email, role: result.role })
   res.status(201).json({
     data: {
       user: {
@@ -403,9 +394,46 @@ router.post('/users', validate(createUserSchema), (req, res) => {
   })
 })
 
+/** A government / licence number shown as •••• 1234 in lists. The full value is fetched on demand. */
+function maskId(value) {
+  if (!value) return null
+  const v = String(value).trim()
+  if (!v) return null
+  return v.length <= 4 ? '••••' : `••••${v.slice(-4)}`
+}
+
+/**
+ * The documents an applicant actually submitted, as { name, size }. Nothing is made up: no
+ * documents on file means an empty list, and the approvals screen says so.
+ */
+function listSubmittedDocuments(row) {
+  const out = []
+  if (row.documents) {
+    let parsed = row.documents
+    if (typeof parsed === 'string') {
+      try {
+        parsed = JSON.parse(parsed)
+      } catch {
+        parsed = parsed.trim() ? [parsed.trim()] : []
+      }
+    }
+    if (Array.isArray(parsed)) {
+      for (const d of parsed) {
+        const name = typeof d === 'string' ? d : d?.name
+        if (typeof name === 'string' && name.trim()) {
+          out.push({ name: name.trim(), size: (typeof d === 'object' && d?.size) || null })
+        }
+      }
+    }
+  }
+  if (out.length === 0 && row.credential_doc?.trim()) out.push({ name: row.credential_doc.trim(), size: null })
+  return out
+}
+
 /**
  * GET /api/admin/specialists
  * Lists specialists, optionally filtered by approval status (?status=pending).
+ * National and syndicate IDs are masked here; GET /specialists/:id/identifiers reveals them (logged).
  */
 router.get('/specialists', (req, res) => {
   const { status } = req.query
@@ -426,6 +454,8 @@ router.get('/specialists', (req, res) => {
       s.rate_egp,
       s.sessions_completed,
       s.approval_status,
+      s.rejection_reason,
+      s.reviewed_at,
       s.credential_doc,
       s.national_id,
       s.syndicate_id,
@@ -469,28 +499,12 @@ router.get('/specialists', (req, res) => {
     rateEgp: s.rate_egp,
     sessionsCompleted: s.sessions_completed,
     approvalStatus: s.approval_status,
+    rejectionReason: s.rejection_reason,
+    reviewedAt: s.reviewed_at,
     applied: s.applied_at,
-    nationalId: s.national_id,
-    syndicateId: s.syndicate_id,
-    docs: (() => {
-      if (s.documents) {
-        try {
-          const parsed = JSON.parse(s.documents)
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed.map((d) => [d.name, d.size || 'PDF, 1.2 MB'])
-          }
-        } catch {
-          // ignore
-        }
-      }
-      return s.credential_doc
-        ? [[s.credential_doc, 'Application document']]
-        : [
-            ['Syndicate licence', 'PDF, 1.2 MB'],
-            ['Degree certificate', 'PDF, 0.8 MB'],
-            ['National ID', 'JPG, 0.4 MB'],
-          ]
-    })(),
+    nationalIdMasked: maskId(s.national_id),
+    syndicateIdMasked: maskId(s.syndicate_id),
+    docs: listSubmittedDocuments(s),
   }))
 
   res.json({
@@ -500,45 +514,112 @@ router.get('/specialists', (req, res) => {
   })
 })
 
-const updateApprovalSchema = z.object({
-  status: z.enum(['approved', 'rejected'], {
-    errorMap: () => ({ message: "status must be 'approved' or 'rejected'" }),
-  }),
-  reason: z.string().trim().max(500).optional(),
+/**
+ * GET /api/admin/specialists/:id/identifiers
+ * Reveals the full national and syndicate IDs of one applicant. Every reveal is written to the audit log.
+ */
+router.get('/specialists/:id/identifiers', (req, res) => {
+  const id = Number(req.params.id)
+  const row = db
+    .prepare('SELECT national_id, syndicate_id FROM specialists WHERE user_id = ? AND organization_id IS NULL')
+    .get(id)
+  if (!row) return notFound(res, 'Specialist not found.')
+  audit(req, res, 'specialist.ids_revealed', { type: 'specialist', id })
+  res.json({ data: { nationalId: row.national_id, syndicateId: row.syndicate_id } })
 })
+
+const updateApprovalSchema = z
+  .object({
+    status: z.enum(['approved', 'rejected'], {
+      errorMap: () => ({ message: "status must be 'approved' or 'rejected'" }),
+    }),
+    reason: z.string().trim().max(500).optional(),
+    // Approval is an explicit statement: these are the documents I reviewed. It has to match what
+    // the applicant submitted. With nothing submitted the admin must say so (acknowledgeNoDocuments).
+    reviewedDocuments: z.array(z.string()).optional(),
+    acknowledgeNoDocuments: z.boolean().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.status === 'rejected' && (v.reason ?? '').length < 5) {
+      ctx.addIssue({ code: 'custom', path: ['reason'], message: 'Tell the applicant why, in at least a few words.' })
+    }
+  })
 
 /**
  * PATCH /api/admin/specialists/:id/approval
  * Approves or rejects a specialist's license application.
- * Approval needs a session rate (otherwise clients could book them for free); rejecting
+ * Approval needs a session rate (otherwise clients could book them for free) and a statement of
+ * which documents were reviewed; rejecting needs a reason the specialist can read. Rejecting
  * someone who was already approved cancels and refunds their upcoming sessions.
  */
 router.patch('/specialists/:id/approval', validate(updateApprovalSchema), (req, res) => {
   const specialistId = Number(req.params.id)
-  const { status, reason } = req.body
+  const { status, reason, reviewedDocuments, acknowledgeNoDocuments } = req.body
 
   const existing = db
-    .prepare(`SELECT user_id, approval_status, rate_egp, organization_id FROM specialists WHERE user_id = ?`)
+    .prepare(
+      `SELECT user_id, approval_status, rate_egp, organization_id, documents, credential_doc
+       FROM specialists WHERE user_id = ?`
+    )
     .get(specialistId)
 
   if (!existing) return notFound(res, 'Specialist not found.')
 
-  if (status === 'approved' && !existing.organization_id && !(existing.rate_egp > 0)) {
-    return res.status(400).json({
-      error: {
-        code: 'RATE_REQUIRED',
-        message: 'This specialist has no session rate. Ask them to set one in their profile before approving.',
-      },
-    })
+  let reviewed = null
+  if (status === 'approved' && !existing.organization_id) {
+    if (!(existing.rate_egp > 0)) {
+      return res.status(400).json({
+        error: {
+          code: 'RATE_REQUIRED',
+          message: 'This specialist has no session rate. Ask them to set one in their profile before approving.',
+        },
+      })
+    }
+    const submitted = listSubmittedDocuments(existing).map((d) => d.name)
+    if (submitted.length === 0) {
+      if (!acknowledgeNoDocuments) {
+        return res.status(409).json({
+          error: {
+            code: 'NO_DOCUMENTS_SUBMITTED',
+            message: 'This applicant submitted no documents. Confirm that you are approving without any.',
+          },
+        })
+      }
+      reviewed = []
+    } else {
+      const said = new Set(reviewedDocuments ?? [])
+      const missing = submitted.filter((n) => !said.has(n))
+      if (missing.length > 0) {
+        return res.status(409).json({
+          error: {
+            code: 'DOCUMENTS_NOT_REVIEWED',
+            message: `Confirm that you reviewed every submitted document. Missing: ${missing.join(', ')}.`,
+            documents: submitted,
+          },
+        })
+      }
+      reviewed = submitted
+    }
   }
 
-  db.prepare(`UPDATE specialists SET approval_status = ? WHERE user_id = ?`).run(status, specialistId)
+  db.prepare(
+    `UPDATE specialists
+     SET approval_status = ?, rejection_reason = ?, reviewed_by = ?, reviewed_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+     WHERE user_id = ?`
+  ).run(status, status === 'rejected' ? reason : null, req.user.id, specialistId)
 
   let cancelledSessions = 0
   if (status === 'rejected' && existing.approval_status === 'approved') {
     cancelledSessions = cancelUpcomingForSpecialist(specialistId, 'is no longer available on Rebound')
     replaceUnavailableSpecialist(specialistId)
   }
+
+  audit(req, res, status === 'approved' ? 'specialist.approved' : 'specialist.rejected', { type: 'specialist', id: specialistId }, {
+    previousStatus: existing.approval_status,
+    reason: status === 'rejected' ? reason : undefined,
+    reviewedDocuments: reviewed ?? undefined,
+    cancelledSessions,
+  })
 
   notify(
     specialistId,
@@ -550,7 +631,7 @@ router.patch('/specialists/:id/approval', validate(updateApprovalSchema), (req, 
 
   const updated = db
     .prepare(
-      `SELECT s.user_id AS id, u.name, u.email, s.type, s.approval_status
+      `SELECT s.user_id AS id, u.name, u.email, s.type, s.approval_status, s.rejection_reason
        FROM specialists s
        JOIN users u ON u.id = s.user_id
        WHERE s.user_id = ?`
@@ -565,10 +646,23 @@ router.patch('/specialists/:id/approval', validate(updateApprovalSchema), (req, 
         email: updated.email,
         type: updated.type,
         approvalStatus: updated.approval_status,
+        rejectionReason: updated.rejection_reason,
       },
       cancelledSessions,
     },
   })
+})
+
+// ── Audit trail ──────────────────────────────────────────────────────────────
+
+/**
+ * GET /api/admin/audit?limit=&offset=&action=&q=
+ * What staff did, newest first: who, what, to whom, when.
+ */
+router.get('/audit', (req, res) => {
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50))
+  const offset = Math.max(0, Number(req.query.offset) || 0)
+  res.json({ data: listAudit({ limit, offset, action: req.query.action, q: req.query.q }) })
 })
 
 // ── Organizations ────────────────────────────────────────────────────────────

@@ -138,12 +138,12 @@ async function run() {
     const before = (await call('GET', '/finance/payouts', finance.token)).json.data.specialists.find((s) => s.id === monaId)
     assert.ok(before.pendingAmount > 0, 'Mona should have a pending balance')
 
-    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: monaId, netPayoutEgp: 999999, amountEgp: 999999 })
+    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: monaId, expectedAmount: before.pendingAmount, netPayoutEgp: 999999, amountEgp: 999999 })
     assert.strictEqual(r.status, 201)
     assert.strictEqual(r.json.data.payout.net_payout_egp, before.pendingAmount)
     ok('Settle ignores client-sent amounts and pays exactly the computed balance')
 
-    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: monaId })
+    r = await call('POST', '/finance/payouts/settle', finance.token, { specialistId: monaId, expectedAmount: before.pendingAmount })
     assert.strictEqual(r.status, 409)
     assert.strictEqual(r.json.error.code, 'NOTHING_TO_SETTLE')
     ok('Settling twice is rejected (409 NOTHING_TO_SETTLE)')

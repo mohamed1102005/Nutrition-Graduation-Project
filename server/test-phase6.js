@@ -425,7 +425,7 @@ async function run() {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${adminToken}`,
       },
-      body: JSON.stringify({ status: 'approved' }),
+      body: JSON.stringify({ status: 'approved', reviewedDocuments: yasmin.docs.map((d) => d.name) }),
     })
     const approveJson = await approveRes.json()
     assert.strictEqual(approveRes.status, 200)

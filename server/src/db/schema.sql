@@ -92,7 +92,10 @@ CREATE TABLE specialists (
   credential_doc     TEXT,                   -- file name only (demo, no real upload)
   national_id        TEXT,                   -- Egyptian National ID or Passport Number
   syndicate_id       TEXT,                   -- Medical / Syndicate practice license registration ID
-  documents          TEXT                    -- JSON array of legal paper attachments
+  documents          TEXT,                   -- JSON array of legal paper attachments
+  rejection_reason   TEXT,                   -- why an admin rejected the application (shown to the specialist)
+  reviewed_by        INTEGER,                -- admin who made the last approval decision
+  reviewed_at        TEXT
 );
 
 CREATE TABLE specialist_packages (
@@ -353,6 +356,8 @@ CREATE TABLE org_invoices (
   reference     TEXT NOT NULL,
   issued_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   paid_at       TEXT,
+  paid_by       INTEGER,                     -- finance user who marked it paid
+  paid_reference TEXT,                       -- transfer reference they entered
   UNIQUE (organization_id, period_start)
 );
 
@@ -431,6 +436,20 @@ CREATE TABLE ticket_messages (
   is_internal INTEGER NOT NULL DEFAULT 0 CHECK (is_internal IN (0, 1)),
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
+
+-- Audit trail of staff actions (admin, finance, support). Written by services/adminAudit.js.
+CREATE TABLE admin_audit (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  actor_name  TEXT,
+  actor_role  TEXT,
+  action      TEXT NOT NULL,
+  target_type TEXT,
+  target_id   INTEGER,
+  details     TEXT,                          -- JSON
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX idx_admin_audit_created ON admin_audit (created_at DESC, id DESC);
 
 -- ---------------------------------------------------------------------
 -- Indexes for the queries the screens run most
