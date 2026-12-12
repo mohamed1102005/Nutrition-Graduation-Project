@@ -66,14 +66,14 @@ async function run() {
     // ── AI drafts ───────────────────────────────────────────────────────
     console.log('--- AI drafts ---')
     const lonely = await call('POST', '/auth/register', null, { name: 'Lonely Client', email: `lonely${Date.now()}@demo.com`, password: 'demo1234' })
-    r = await call('POST', '/ai/plan', lonely.json.data.token, { goal: 'lose_fat', daysPerWeek: 3, injuries: [], equipment: 'home', diet: 'balanced' })
+    r = await call('POST', '/ai/plan', lonely.json.data.token, { consent: true, goal: 'lose_fat', daysPerWeek: 3, injuries: [], equipment: 'home', diet: 'balanced' })
     assert.strictEqual(r.status, 200)
     r = await call('POST', `/ai/plan/${r.json.data.requestId}/send`, lonely.json.data.token)
     assert.strictEqual(r.status, 409)
     assert.strictEqual(r.json.error.code, 'NO_SPECIALIST')
     ok('A client without a specialist cannot send an AI draft (409 NO_SPECIALIST)')
 
-    const gen = () => call('POST', '/ai/plan', sara.token, { goal: 'lose_fat', daysPerWeek: 3, injuries: [{ bodyArea: 'knee', painLevel: 3 }], equipment: 'gym', diet: 'balanced' })
+    const gen = () => call('POST', '/ai/plan', sara.token, { consent: true, goal: 'lose_fat', daysPerWeek: 3, injuries: [{ bodyArea: 'knee', painLevel: 3 }], equipment: 'gym', diet: 'balanced' })
     let g = await gen()
     r = await call('POST', `/ai/plan/${g.json.data.requestId}/send`, sara.token)
     assert.strictEqual(r.status, 200)

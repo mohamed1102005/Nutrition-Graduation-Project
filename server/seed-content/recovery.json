@@ -12,7 +12,8 @@
     "safetyNote": "Stop if pain rises above 4/10.",
     "avoidFor": [],
     "bodyAreas": ["knee"],
-    "tags": ["knee", "activation"]
+    "tags": ["knee", "activation"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "rec_slr",
@@ -27,7 +28,8 @@
     "safetyNote": null,
     "avoidFor": ["hip"],
     "bodyAreas": ["knee"],
-    "tags": ["knee", "strength"]
+    "tags": ["knee", "strength"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "rec_heel_slides",
@@ -42,7 +44,8 @@
     "safetyNote": "Gentle stretch only. Stop if you feel sharp pain.",
     "avoidFor": [],
     "bodyAreas": ["knee"],
-    "tags": ["knee", "range_of_motion"]
+    "tags": ["knee", "range_of_motion"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "rec_foam_roll",
@@ -57,7 +60,8 @@
     "safetyNote": "Avoid rolling directly on the knee joint.",
     "avoidFor": [],
     "bodyAreas": ["knee"],
-    "tags": ["knee", "mobility", "recovery"]
+    "tags": ["knee", "mobility", "recovery"],
+    "equipment": ["full_gym"]
   },
   {
     "id": "rec_tke",
@@ -72,7 +76,8 @@
     "safetyNote": null,
     "avoidFor": [],
     "bodyAreas": ["knee"],
-    "tags": ["knee", "strength", "activation"]
+    "tags": ["knee", "strength", "activation"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "rec_bird_dog",
@@ -87,7 +92,8 @@
     "safetyNote": null,
     "avoidFor": ["shoulder"],
     "bodyAreas": ["lower_back"],
-    "tags": ["lower_back", "core", "strength"]
+    "tags": ["lower_back", "core", "strength"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "rec_cat_camel",
@@ -102,7 +108,8 @@
     "safetyNote": null,
     "avoidFor": [],
     "bodyAreas": ["lower_back", "upper_back"],
-    "tags": ["back", "mobility"]
+    "tags": ["back", "mobility"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "rec_pendulum",
@@ -117,7 +124,8 @@
     "safetyNote": "Gentle motion only. Stop if pain increases.",
     "avoidFor": [],
     "bodyAreas": ["shoulder"],
-    "tags": ["shoulder", "mobility"]
+    "tags": ["shoulder", "mobility"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "rec_band_ext_rot",
@@ -132,7 +140,8 @@
     "safetyNote": null,
     "avoidFor": [],
     "bodyAreas": ["shoulder"],
-    "tags": ["shoulder", "strength"]
+    "tags": ["shoulder", "strength"],
+    "equipment": ["bands", "full_gym"]
   },
   {
     "id": "rec_cervical_retraction",
@@ -147,7 +156,167 @@
     "safetyNote": "Gentle movement only. Stop if pain or dizziness occurs.",
     "avoidFor": [],
     "bodyAreas": ["neck"],
-    "tags": ["neck", "posture"]
+    "tags": ["neck", "posture"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_ham_iso",
+    "title": "Isometric hamstring hold (heel dig)",
+    "instructions": "Lie on your back, heel on the floor and knee slightly bent. Press your heel into the floor and hold, without letting the knee straighten.",
+    "sets": 3,
+    "reps": "10 sec x 5",
+    "tempo": "Hold",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["hamstring"],
+    "tags": ["hamstring", "activation"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_calf_stretch",
+    "title": "Calf stretch against a wall",
+    "instructions": "Hands on a wall, one leg back with the heel down. Lean forward until you feel a gentle stretch, and hold.",
+    "sets": 2,
+    "reps": "30 sec each",
+    "tempo": "Hold",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["calf"],
+    "tags": ["calf", "mobility"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_inner_thigh",
+    "title": "Inner-thigh ball squeeze (gentle)",
+    "instructions": "Lie on your back with knees bent and a small ball between your knees. Squeeze lightly for 5 seconds, then relax.",
+    "sets": 3,
+    "reps": "10",
+    "tempo": "5 s hold",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["groin"],
+    "tags": ["groin", "activation"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_doorway_chest",
+    "title": "Doorway chest stretch",
+    "instructions": "Forearm on a door frame, elbow below shoulder height. Step through slightly until you feel a gentle stretch across your chest.",
+    "sets": 2,
+    "reps": "30 sec each",
+    "tempo": "Hold",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["chest"],
+    "tags": ["chest", "mobility"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_clamshell",
+    "title": "Clamshell",
+    "instructions": "Lie on your side with knees bent. Keep your feet together and lift the top knee, then lower slowly.",
+    "sets": 3,
+    "reps": "12 each side",
+    "tempo": "2-1-2",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["glute", "hip"],
+    "tags": ["glute", "activation"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_hip_mobility",
+    "title": "90/90 hip mobility",
+    "instructions": "Sit with both knees bent at 90 degrees, one leg in front and one to the side. Sit tall and rock gently between the two positions.",
+    "sets": 2,
+    "reps": "8 each side",
+    "tempo": "Slow",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["hip"],
+    "tags": ["hip", "mobility"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_ankle_alphabet",
+    "title": "Ankle alphabet",
+    "instructions": "Sit with your leg out and trace the letters of the alphabet in the air with your big toe.",
+    "sets": 2,
+    "reps": "1 round each",
+    "tempo": "Slow",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["ankle_foot"],
+    "tags": ["ankle", "mobility"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_wrist_stretch",
+    "title": "Wrist flexor stretch",
+    "instructions": "Arm straight in front, palm up. Gently pull your fingers back with the other hand until you feel a mild stretch.",
+    "sets": 2,
+    "reps": "30 sec each",
+    "tempo": "Hold",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["elbow_wrist"],
+    "tags": ["wrist", "mobility"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_quad_stretch",
+    "title": "Standing quad stretch",
+    "instructions": "Hold a wall for balance. Bring your heel toward your glute and hold, keeping your knees together.",
+    "sets": 2,
+    "reps": "30 sec each",
+    "tempo": "Hold",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["quad"],
+    "tags": ["quad", "mobility"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "rec_breathing",
+    "title": "Diaphragmatic breathing",
+    "instructions": "Lie on your back, hand on your belly. Breathe in through your nose so your belly rises, and out slowly through your mouth.",
+    "sets": 3,
+    "reps": "8 breaths",
+    "tempo": "Slow",
+    "restSec": 30,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Stop if pain rises above 4/10.",
+    "avoidFor": [],
+    "bodyAreas": ["core"],
+    "tags": ["core", "relaxation"],
+    "equipment": ["bodyweight"]
   }
 ]
-

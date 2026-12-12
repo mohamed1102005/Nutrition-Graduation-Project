@@ -10,8 +10,9 @@
     "durationMin": null,
     "painLimit": 4,
     "safetyNote": "Stop if knee pain rises above 4/10.",
-    "avoidFor": ["knee"],
-    "tags": ["lower", "strength"]
+    "avoidFor": ["knee", "quad", "groin"],
+    "tags": ["lower", "strength"],
+    "equipment": ["dumbbells", "full_gym"]
   },
   {
     "id": "ex_box_squat",
@@ -25,7 +26,8 @@
     "painLimit": 4,
     "safetyNote": "Knee angle must not exceed 60 degrees. Stop if pain rises.",
     "avoidFor": [],
-    "tags": ["lower", "strength", "knee_safe"]
+    "tags": ["lower", "strength", "knee_safe"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "ex_leg_press",
@@ -39,7 +41,8 @@
     "painLimit": 4,
     "safetyNote": "Use the safety pin. Stop if knee pain rises above 4/10.",
     "avoidFor": [],
-    "tags": ["lower", "strength", "knee_safe"]
+    "tags": ["lower", "strength", "knee_safe"],
+    "equipment": ["full_gym"]
   },
   {
     "id": "ex_rdl",
@@ -52,8 +55,9 @@
     "durationMin": null,
     "painLimit": 5,
     "safetyNote": "Minimal knee bend — safe for knee injuries when done correctly.",
-    "avoidFor": ["lower_back"],
-    "tags": ["lower", "strength"]
+    "avoidFor": ["lower_back", "hamstring"],
+    "tags": ["lower", "strength"],
+    "equipment": ["dumbbells", "full_gym"]
   },
   {
     "id": "ex_hip_thrust",
@@ -66,8 +70,9 @@
     "durationMin": null,
     "painLimit": 5,
     "safetyNote": null,
-    "avoidFor": ["lower_back"],
-    "tags": ["lower", "strength", "knee_safe"]
+    "avoidFor": ["lower_back", "hamstring", "glute"],
+    "tags": ["lower", "strength", "knee_safe"],
+    "equipment": ["full_gym", "dumbbells"]
   },
   {
     "id": "ex_glute_bridge",
@@ -81,7 +86,8 @@
     "painLimit": 4,
     "safetyNote": null,
     "avoidFor": [],
-    "tags": ["lower", "strength", "knee_safe"]
+    "tags": ["lower", "strength", "knee_safe"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "ex_walking_lunge",
@@ -94,8 +100,9 @@
     "durationMin": null,
     "painLimit": 3,
     "safetyNote": "Avoid if knee pain is present. Requires PT clearance for knee injuries.",
-    "avoidFor": ["knee"],
-    "tags": ["lower", "strength"]
+    "avoidFor": ["knee", "quad", "hip", "groin", "hamstring", "glute"],
+    "tags": ["lower", "strength"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "ex_lat_pulldown",
@@ -109,7 +116,8 @@
     "painLimit": 5,
     "safetyNote": null,
     "avoidFor": ["shoulder", "elbow_wrist"],
-    "tags": ["upper", "back", "strength"]
+    "tags": ["upper", "back", "strength"],
+    "equipment": ["full_gym"]
   },
   {
     "id": "ex_cable_row",
@@ -123,7 +131,8 @@
     "painLimit": 5,
     "safetyNote": null,
     "avoidFor": ["shoulder", "lower_back"],
-    "tags": ["upper", "back", "strength"]
+    "tags": ["upper", "back", "strength"],
+    "equipment": ["full_gym"]
   },
   {
     "id": "ex_db_bench",
@@ -136,8 +145,9 @@
     "durationMin": null,
     "painLimit": 5,
     "safetyNote": null,
-    "avoidFor": ["shoulder", "elbow_wrist"],
-    "tags": ["upper", "push", "strength"]
+    "avoidFor": ["shoulder", "elbow_wrist", "chest"],
+    "tags": ["upper", "push", "strength"],
+    "equipment": ["dumbbells", "full_gym"]
   },
   {
     "id": "ex_shoulder_press",
@@ -151,7 +161,8 @@
     "painLimit": 5,
     "safetyNote": null,
     "avoidFor": ["shoulder", "neck"],
-    "tags": ["upper", "push", "strength"]
+    "tags": ["upper", "push", "strength"],
+    "equipment": ["dumbbells", "full_gym"]
   },
   {
     "id": "ex_triceps_pushdown",
@@ -165,7 +176,8 @@
     "painLimit": 5,
     "safetyNote": null,
     "avoidFor": ["elbow_wrist"],
-    "tags": ["upper", "push", "strength"]
+    "tags": ["upper", "push", "strength"],
+    "equipment": ["full_gym"]
   },
   {
     "id": "ex_curl",
@@ -179,7 +191,8 @@
     "painLimit": 5,
     "safetyNote": null,
     "avoidFor": ["elbow_wrist"],
-    "tags": ["upper", "pull", "strength"]
+    "tags": ["upper", "pull", "strength"],
+    "equipment": ["dumbbells", "full_gym"]
   },
   {
     "id": "ex_plank",
@@ -192,8 +205,9 @@
     "durationMin": null,
     "painLimit": 5,
     "safetyNote": null,
-    "avoidFor": ["lower_back"],
-    "tags": ["core", "strength"]
+    "avoidFor": ["lower_back", "core"],
+    "tags": ["core", "strength"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "ex_dead_bug",
@@ -206,8 +220,9 @@
     "durationMin": null,
     "painLimit": 5,
     "safetyNote": null,
-    "avoidFor": [],
-    "tags": ["core", "strength"]
+    "avoidFor": ["core"],
+    "tags": ["core", "strength"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "ex_step_up",
@@ -221,7 +236,8 @@
     "painLimit": 4,
     "safetyNote": "Use a low box only for knee injuries. Stop if pain rises.",
     "avoidFor": [],
-    "tags": ["lower", "strength", "knee_safe"]
+    "tags": ["lower", "strength", "knee_safe"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "ex_row_band",
@@ -235,7 +251,8 @@
     "painLimit": 5,
     "safetyNote": null,
     "avoidFor": ["shoulder"],
-    "tags": ["upper", "back", "strength", "band"]
+    "tags": ["upper", "back", "strength", "band"],
+    "equipment": ["bands", "full_gym"]
   },
   {
     "id": "ex_walk",
@@ -249,7 +266,8 @@
     "painLimit": 5,
     "safetyNote": null,
     "avoidFor": [],
-    "tags": ["cardio"]
+    "tags": ["cardio"],
+    "equipment": ["bodyweight"]
   },
   {
     "id": "ex_bike",
@@ -263,7 +281,8 @@
     "painLimit": 4,
     "safetyNote": "Good cardio option for knee injuries — no impact.",
     "avoidFor": [],
-    "tags": ["cardio", "knee_safe"]
+    "tags": ["cardio", "knee_safe"],
+    "equipment": ["full_gym"]
   },
   {
     "id": "ex_full_body",
@@ -276,8 +295,143 @@
     "durationMin": 45,
     "painLimit": 5,
     "safetyNote": null,
+    "avoidFor": ["neck", "shoulder", "upper_back", "lower_back", "elbow_wrist", "hip", "knee", "ankle_foot", "hamstring", "quad", "calf", "groin", "chest", "glute", "core"],
+    "tags": ["full_body", "strength", "cardio"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "ex_incline_pushup",
+    "title": "Incline push-up",
+    "instructions": "Hands on a bench or sturdy table, body in a straight line. Lower your chest to the edge, then press away.",
+    "sets": 3,
+    "reps": "10",
+    "tempo": "2-0-1",
+    "restSec": 60,
+    "durationMin": null,
+    "painLimit": 5,
+    "safetyNote": null,
+    "avoidFor": ["shoulder", "elbow_wrist", "chest"],
+    "tags": ["upper", "push", "strength"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "ex_band_pull_apart",
+    "title": "Band pull-apart",
+    "instructions": "Hold a light band at chest height with straight arms. Pull it apart by squeezing your shoulder blades together, then return slowly.",
+    "sets": 3,
+    "reps": "15",
+    "tempo": "2-1-2",
+    "restSec": 45,
+    "durationMin": null,
+    "painLimit": 5,
+    "safetyNote": null,
+    "avoidFor": ["shoulder"],
+    "tags": ["upper", "back", "strength", "band"],
+    "equipment": ["bands", "full_gym"]
+  },
+  {
+    "id": "ex_side_plank",
+    "title": "Side plank",
+    "instructions": "Forearm under your shoulder, body in one line from head to feet. Hold without letting the hips drop.",
+    "sets": 3,
+    "reps": "25 sec each side",
+    "tempo": "Hold",
+    "restSec": 45,
+    "durationMin": null,
+    "painLimit": 5,
+    "safetyNote": null,
+    "avoidFor": ["lower_back", "core", "shoulder"],
+    "tags": ["core", "strength"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "ex_db_floor_press",
+    "title": "Dumbbell floor press",
+    "instructions": "Lie on the floor with a dumbbell in each hand. Press up, lower until your upper arms touch the floor, and pause.",
+    "sets": 3,
+    "reps": "10",
+    "tempo": "2-1-1",
+    "restSec": 75,
+    "durationMin": null,
+    "painLimit": 5,
+    "safetyNote": null,
+    "avoidFor": ["elbow_wrist", "chest"],
+    "tags": ["upper", "push", "strength"],
+    "equipment": ["dumbbells", "full_gym"]
+  },
+  {
+    "id": "ex_farmer_carry",
+    "title": "Farmer's carry",
+    "instructions": "Hold a dumbbell in each hand at your sides. Walk tall with short steady steps, shoulders back.",
+    "sets": 3,
+    "reps": "30 m",
+    "tempo": "Steady",
+    "restSec": 60,
+    "durationMin": null,
+    "painLimit": 5,
+    "safetyNote": null,
+    "avoidFor": ["elbow_wrist", "lower_back"],
+    "tags": ["full_body", "strength"],
+    "equipment": ["dumbbells", "full_gym"]
+  },
+  {
+    "id": "ex_banded_bridge",
+    "title": "Banded glute bridge",
+    "instructions": "Place a light band above your knees. Lift your hips until your body is in one line, press your knees out against the band, then lower slowly.",
+    "sets": 3,
+    "reps": "12",
+    "tempo": "2-1-2",
+    "restSec": 45,
+    "durationMin": null,
+    "painLimit": 5,
+    "safetyNote": null,
+    "avoidFor": ["glute"],
+    "tags": ["lower", "strength", "knee_safe", "band"],
+    "equipment": ["bands", "full_gym"]
+  },
+  {
+    "id": "ex_wall_sit",
+    "title": "Isometric wall sit",
+    "instructions": "Back against a wall, slide down until your knees bend no more than about 60 degrees. Hold, breathing steadily.",
+    "sets": 3,
+    "reps": "30 sec",
+    "tempo": "Hold",
+    "restSec": 60,
+    "durationMin": null,
+    "painLimit": 4,
+    "safetyNote": "Keep the knee bend shallow. Stop if knee pain rises above 4/10.",
     "avoidFor": [],
-    "tags": ["full_body", "strength", "cardio"]
+    "tags": ["lower", "strength", "knee_safe"],
+    "equipment": ["bodyweight"]
+  },
+  {
+    "id": "ex_pallof",
+    "title": "Pallof press (band)",
+    "instructions": "Stand side-on to an anchored band, hold it at your chest and press straight out. Resist the pull, then return.",
+    "sets": 3,
+    "reps": "10 each side",
+    "tempo": "2-2-1",
+    "restSec": 45,
+    "durationMin": null,
+    "painLimit": 5,
+    "safetyNote": null,
+    "avoidFor": ["core"],
+    "tags": ["core", "strength", "band"],
+    "equipment": ["bands", "full_gym"]
+  },
+  {
+    "id": "ex_incline_walk",
+    "title": "Treadmill incline walk",
+    "instructions": "Walk at a steady pace on a gentle incline. You should be able to hold a conversation.",
+    "sets": 1,
+    "reps": "25 min",
+    "tempo": "Steady",
+    "restSec": 0,
+    "durationMin": 25,
+    "painLimit": 5,
+    "safetyNote": null,
+    "avoidFor": ["calf", "ankle_foot"],
+    "tags": ["cardio"],
+    "equipment": ["full_gym"]
   }
 ]
-

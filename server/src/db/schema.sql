@@ -287,7 +287,16 @@ CREATE TABLE ai_plan_requests (
   output_json TEXT,
   provider    TEXT,                          -- which model answered, or 'fallback'
   status      TEXT NOT NULL DEFAULT 'generated' CHECK (status IN ('generated', 'sent', 'failed')),
-  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  -- Why the rule-based generator answered instead of the AI model: no_key, unsupported_provider, timeout, provider_error, invalid_output. NULL when the AI answered.
+  fallback_reason TEXT
+);
+
+-- Which version of the AI notice each client accepted (health data may go to an outside AI provider).
+CREATE TABLE ai_consents (
+  user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  version     INTEGER NOT NULL,
+  accepted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
 -- Mock checkout: records a "paid" or "sponsored" subscription. No real payment is processed.

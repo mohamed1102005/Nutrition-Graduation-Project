@@ -49,6 +49,7 @@ async function run() {
         Authorization: `Bearer ${saraToken}`,
       },
       body: JSON.stringify({
+        consent: true,
         goal: 'lose_fat',
         daysPerWeek: 4,
         injuries: [{ bodyArea: 'knee', painLevel: 3 }],

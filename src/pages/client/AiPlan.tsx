@@ -9,11 +9,12 @@ import {
   Utensils,
   HeartPulse,
   BrainCircuit,
-  Check,
+  Info,
 } from 'lucide-react'
 import { Btn, Card, Chip, Field, inputCls, SafetyCallout, Segment, Skeleton, SVC } from '../../ui'
 import { api } from '../../api'
-import type { AiDraftItem, AiDraftMeal, AiPlanDraft } from '../../api/client'
+import { ApiError } from '../../api/client'
+import type { AiDraftItem, AiDraftMeal, AiField, AiFallbackReason, AiPlanDraft, AiReviewReason, AiStatus } from '../../api/client'
 import { useLanguage } from '../../context/LanguageContext'
 
 type Svc = 'move' | 'eat' | 'recover'
@@ -26,11 +27,12 @@ export default function AiPlan() {
   const { t, lang, isRtl } = useLanguage()
   const isAr = lang === 'ar'
 
+  // The ids are the profile's goal values, so the server reads them without translating.
   const goalItems = [
-    { id: 'Lose fat', label: t('ai.goal_lose_fat', 'Lose Body Fat'), desc: t('ai.goal_lose_fat_desc', 'Caloric deficit with high protein retention') },
-    { id: 'Build muscle', label: t('ai.goal_build_muscle', 'Build Muscle'), desc: t('ai.goal_build_muscle_desc', 'Hypertrophy loading with caloric surplus') },
-    { id: 'Get stronger', label: t('ai.goal_strength', 'Athletic Strength'), desc: t('ai.goal_strength_desc', 'Progressive neuromuscular force output') },
-    { id: 'Move without pain', label: t('ai.goal_rehab', 'Pain-Free Rehab'), desc: t('ai.goal_rehab_desc', 'Tissue resilience & joint restoration') },
+    { id: 'lose_fat', label: t('ai.goal_lose_fat', 'Lose Body Fat'), desc: t('ai.goal_lose_fat_desc', 'Caloric deficit with high protein retention') },
+    { id: 'build_muscle', label: t('ai.goal_build_muscle', 'Build Muscle'), desc: t('ai.goal_build_muscle_desc', 'Hypertrophy loading with caloric surplus') },
+    { id: 'recover_injury', label: t('ai.goal_rehab', 'Pain-Free Rehab'), desc: t('ai.goal_rehab_desc', 'Tissue resilience & joint restoration') },
+    { id: 'stay_healthy', label: t('aipl.goal_stay_healthy', 'Stay Healthy'), desc: t('aipl.goal_stay_healthy_desc', 'Balanced strength, conditioning and recovery') },
   ]
 
   const equipmentMap: Record<string, string> = {
@@ -44,16 +46,24 @@ export default function AiPlan() {
     { val: 'No restriction', label: t('ai.diet_no_res', 'No restriction') },
     { val: 'High protein', label: t('ai.diet_high_prot', 'High protein') },
     { val: 'Vegetarian', label: t('ai.diet_veg', 'Vegetarian') },
+    { val: 'Vegan', label: t('aipl.diet_vegan', 'Vegan') },
+    { val: 'Pescatarian', label: t('aipl.diet_pescatarian', 'Pescatarian') },
     { val: 'Low carb', label: t('ai.diet_low_carb', 'Low carb') },
   ]
 
-  const [goal, setGoal] = useState('Lose fat')
+  const [goal, setGoal] = useState('lose_fat')
   const [days, setDays] = useState('4')
   const [injury, setInjury] = useState('')
   const [equip, setEquip] = useState<string[]>(['Full Gym'])
   const [diet, setDiet] = useState('No restriction')
   const [phase, setPhase] = useState<'idle' | 'loading' | 'done'>('idle')
-  const [loadingStep, setLoadingStep] = useState(0)
+  const [elapsed, setElapsed] = useState(0)
+  const [status, setStatus] = useState<AiStatus | null>(null)
+  const [agree, setAgree] = useState(false)
+  const [consentErr, setConsentErr] = useState('')
+  const [fallbackReason, setFallbackReason] = useState<AiFallbackReason | null>(null)
+  const [noSpecialist, setNoSpecialist] = useState<AiField[]>([])
+  const [skipped, setSkipped] = useState<AiField[]>([])
   const [draft, setDraft] = useState<AiPlanDraft | null>(null)
   const [source, setSource] = useState<'ai' | 'fallback'>('fallback')
   const [selDay, setSelDay] = useState('1')
@@ -63,9 +73,29 @@ export default function AiPlan() {
   const [sendErr, setSendErr] = useState('')
   const [err, setErr] = useState('')
   const [genErr, setGenErr] = useState('')
-  const stepTimer = useRef<number>(0)
+  const timer = useRef<number>(0)
 
-  useEffect(() => () => clearInterval(stepTimer.current), [])
+  useEffect(() => () => clearInterval(timer.current), [])
+
+  // Consent, today's usage and which parts have a specialist, plus the goal and diet already on the profile.
+  useEffect(() => {
+    let live = true
+    api
+      .getAiStatus()
+      .then((st) => {
+        if (!live) return
+        setStatus(st)
+        setNoSpecialist(st.fieldsWithoutSpecialist)
+        if (st.profileGoal) setGoal(st.profileGoal)
+        const d = String(st.profileDiet || '').toLowerCase()
+        const fromProfile = d.includes('vegan') ? 'Vegan' : d.includes('vegetarian') ? 'Vegetarian' : d.includes('pesc') ? 'Pescatarian' : d.includes('low') ? 'Low carb' : d.includes('protein') ? 'High protein' : ''
+        if (fromProfile) setDiet(fromProfile)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [])
 
   // Monday first, like the server's dayOfWeek (1 = Monday). 1 Jan 2024 was a Monday.
   const dayOptions = useMemo(
@@ -77,19 +107,37 @@ export default function AiPlan() {
     [isAr],
   )
 
+  const errorText = (e: unknown, fallback: string) => {
+    const code = e instanceof ApiError ? e.code : ''
+    const byCode: Record<string, string> = {
+      CONSENT_REQUIRED: t('aipl.err_consent', 'Please accept the AI notice to continue.'),
+      AI_DAILY_LIMIT: t('aipl.err_limit', 'You have used all your AI drafts for today. Try again tomorrow.'),
+      AI_BUSY: t('aipl.err_busy', 'Your last draft is still being built. Wait for it to finish.'),
+      DRAFT_CORRUPT: t('aipl.err_corrupt', 'This draft cannot be sent because its data is damaged. Generate a new one.'),
+      NO_SPECIALIST: t('aipl.err_no_specialist', 'Book a session with a specialist first, so someone can review your AI draft.'),
+    }
+    return byCode[code] || (e as { message?: string })?.message || fallback
+  }
+
+  const consentAccepted = Boolean(status?.consent.accepted)
+  const limitReached = Boolean(status && status.usage.remaining <= 0)
+
   const generate = async () => {
     if (!equip.length) return setErr(t('ai.equip_required', 'Please select at least one available equipment option.'))
     setErr('')
+    if (!consentAccepted && !agree) return setConsentErr(t('aipl.consent_required', 'Please tick the box to continue.'))
+    setConsentErr('')
     setGenErr('')
     setSent(false)
     setSendErr('')
+    setSkipped([])
     setPhase('loading')
-    setLoadingStep(0)
 
-    clearInterval(stepTimer.current)
-    stepTimer.current = window.setInterval(() => {
-      setLoadingStep((s) => (s < 2 ? s + 1 : s))
-    }, 450)
+    // Real elapsed time, not made-up steps: the server answers when the model does.
+    setElapsed(0)
+    const started = Date.now()
+    clearInterval(timer.current)
+    timer.current = window.setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000)
 
     try {
       const res = await api.generateAiPlan({
@@ -99,18 +147,22 @@ export default function AiPlan() {
         // The server reads the injuries on file and any body areas named in these notes.
         injuryNotes: injury.trim() || undefined,
         diet,
+        consent: consentAccepted ? undefined : true,
       })
       setRequestId(res.requestId)
       setSource(res.source)
+      setFallbackReason(res.fallbackReason)
       setDraft(res.draft)
+      setNoSpecialist(res.fieldsWithoutSpecialist)
+      setStatus((st) => (st ? { ...st, consent: { ...st.consent, accepted: true }, usage: res.usage } : st))
       setSelDay('1')
       setPhase('done')
-    } catch (e: any) {
+    } catch (e) {
       // Never show a made-up plan: the specialist would receive something different.
-      setGenErr(e?.message || t('ai.generate_failed', 'Could not build your draft. Please try again.'))
+      setGenErr(errorText(e, t('ai.generate_failed', 'Could not build your draft. Please try again.')))
       setPhase(draft ? 'done' : 'idle')
     } finally {
-      clearInterval(stepTimer.current)
+      clearInterval(timer.current)
     }
   }
 
@@ -119,11 +171,12 @@ export default function AiPlan() {
     setSending(true)
     setSendErr('')
     try {
-      await api.sendAiPlan(requestId)
+      const res = await api.sendAiPlan(requestId)
+      setSkipped(res.skippedFields)
       setSent(true)
-    } catch (e: any) {
+    } catch (e) {
       // Show the real reason (for example: book a specialist first). Never pretend it was sent.
-      setSendErr(e?.message || t('ai.send_failed', 'Could not send your plan. Please try again.'))
+      setSendErr(errorText(e, t('ai.send_failed', 'Could not send your plan. Please try again.')))
     } finally {
       setSending(false)
     }
@@ -146,7 +199,10 @@ export default function AiPlan() {
   }, [draft])
 
   const mealLabel = (type: string) => t(`ai.meal_${type}`, type)
-  const areaLabel = (a: string) => t(`ai.area_${a}`, a.replace('_', ' '))
+  const areaLabel = (a: string) => t(`ai.area_${a}`, t(`aipl.area_${a}`, a.replace(/_/g, ' ')))
+  const fieldLabel = (f: AiField) => t(`pillar.${f}`, f)
+  const fieldList = (fs: AiField[]) => fs.map(fieldLabel).join(isAr ? '، ' : ', ')
+  const reasonText = (r: AiReviewReason) => t(`aipl.r_${r.code}`, r.code).replace('{items}', (r.items ?? []).join(isAr ? '، ' : ', '))
   const adjustedCount = draft ? (draft.adjustments?.removedMoves.length ?? 0) + (draft.adjustments?.replacedMeals.length ?? 0) : 0
   const dayNum = Number(selDay)
 
@@ -259,15 +315,50 @@ export default function AiPlan() {
             />
           </div>
 
+          {/* Consent: shown until the client has accepted once */}
+          {status && !consentAccepted && (
+            <div className="rounded-xl border border-line bg-paper/50 p-4 space-y-2">
+              <p className="font-bold text-sm text-ink">{t('aipl.consent_title', 'Before you use AI drafting')}</p>
+              <p className="text-xs text-ink-2 leading-relaxed">
+                {status.externalProvider
+                  ? t('aipl.consent_external', 'To build your draft, your goal, equipment, diet, allergies, injuries and injury notes are sent to an outside AI service. Your name and contact details are not sent.')
+                  : t('aipl.consent_internal', 'Your draft is built by rules on our own servers. Your health details do not leave the platform.')}
+              </p>
+              <p className="text-xs text-ink-2 leading-relaxed">
+                {t('aipl.consent_stored', 'Each request and its draft is saved in your account, so your care team can see what was asked, and we can ask you again if this notice changes.')}
+              </p>
+              <label className="flex items-start gap-2.5 text-sm font-semibold text-ink cursor-pointer min-h-11 items-center">
+                <input
+                  type="checkbox"
+                  className="size-5 shrink-0 accent-ink"
+                  checked={agree}
+                  onChange={(e) => {
+                    setAgree(e.target.checked)
+                    if (e.target.checked) setConsentErr('')
+                  }}
+                />
+                {t('aipl.consent_checkbox', 'I understand and agree')}
+              </label>
+              {consentErr && <p role="alert" className="text-bad font-semibold text-xs">{consentErr}</p>}
+            </div>
+          )}
+
           {/* Action Button */}
           <Btn
             className="w-full gap-2 !h-12 text-sm font-bold"
             onClick={generate}
-            disabled={phase === 'loading'}
+            disabled={phase === 'loading' || limitReached}
           >
             <Sparkles size={16} aria-hidden />
             {phase === 'done' ? t('ai.btn_regenerate', 'Re-Synthesize Protocol') : t('ai.btn_generate', 'Generate Weekly Blueprint')}
           </Btn>
+          {status && (
+            <p className={`text-xs text-center ${limitReached ? 'text-bad font-semibold' : 'text-ink-2'}`} role={limitReached ? 'alert' : undefined}>
+              {limitReached
+                ? t('aipl.limit_reached', 'You have used all {max} drafts for today. Try again tomorrow.').replace('{max}', String(status.usage.max))
+                : t('aipl.drafts_left', '{n} of {max} drafts left today').replace('{n}', String(status.usage.remaining)).replace('{max}', String(status.usage.max))}
+            </p>
+          )}
         </Card>
 
         {/* Live Preview Canvas (Right) */}
@@ -321,23 +412,9 @@ export default function AiPlan() {
                 </h3>
               </div>
 
-              <div className="space-y-3">
-                {[
-                  t('ai.step_1', 'Synthesizing physiological baseline & training volume...'),
-                  t('ai.step_2', 'Applying your injury limits and pain ceilings...'),
-                  t('ai.step_3', 'Balancing macro-nutrient targets with scheduled metabolic demand...'),
-                ].map((txt, idx) => (
-                  <div key={idx} className="flex items-center gap-3 text-xs">
-                    <span className={`size-5 rounded-full grid place-items-center shrink-0 text-white ${
-                      loadingStep >= idx ? 'bg-ink' : 'bg-line text-ink-2'
-                    }`}>
-                      {loadingStep >= idx ? <Check size={11} strokeWidth={3} /> : idx + 1}
-                    </span>
-                    <span className={loadingStep >= idx ? 'font-semibold text-ink' : 'text-ink-2'}>
-                      {txt}
-                    </span>
-                  </div>
-                ))}
+              <div className="space-y-1" role="status" aria-live="polite">
+                <p className="text-xs text-ink-2">{t('aipl.working_hint', 'This can take up to 30 seconds while the AI service answers.')}</p>
+                <p className="num text-xs font-semibold text-ink">{t('aipl.working_elapsed', '{s} s elapsed').replace('{s}', String(elapsed))}</p>
               </div>
 
               <div className="grid md:grid-cols-3 gap-3 pt-4 border-t border-line">
@@ -355,10 +432,34 @@ export default function AiPlan() {
           {/* State: Done */}
           {phase === 'done' && draft && stats && (
             <div className="space-y-5">
+              {source === 'fallback' && fallbackReason && (
+                <div className="rounded-xl border border-line bg-paper/60 p-4 flex gap-3">
+                  <Info size={18} className="shrink-0 text-ink-2 mt-0.5" aria-hidden />
+                  <div>
+                    <p className="font-bold text-sm text-ink">{t('aipl.fallback_title', 'This draft was built by rules, not by the AI model')}</p>
+                    <p className="text-xs text-ink-2 mt-0.5">{t(`aipl.fallback_${fallbackReason}`, fallbackReason)}</p>
+                  </div>
+                </div>
+              )}
+
               {draft.needsReview && (
                 <SafetyCallout title={t('ai.review_flag_title', 'Your specialist will look at this first')}>
-                  {t('ai.review_flag_body', 'You reported high pain, or your food limits left few safe options. Heavy work is paused and a specialist checks this draft before anything starts.')}
+                  {t('ai.review_flag_body', 'Heavy work is paused when pain is high, and anything we could not check is listed below. A specialist reviews this draft before anything starts.')}
                 </SafetyCallout>
+              )}
+
+              {(draft.reviewReasons.length > 0 || draft.notApplied.length > 0) && (
+                <div className="rounded-xl border border-line bg-white p-4">
+                  <p className="font-bold text-sm text-ink mb-1.5">{t('aipl.review_list_title', 'What your specialist will check')}</p>
+                  <ul className="list-disc ps-5 space-y-1 text-xs text-ink-2 leading-relaxed">
+                    {draft.reviewReasons.map((r) => (
+                      <li key={r.code}>{reasonText(r)}</li>
+                    ))}
+                    {draft.notApplied.map((c) => (
+                      <li key={c}>{t(`aipl.na_${c}`, c)}</li>
+                    ))}
+                  </ul>
+                </div>
               )}
 
               {draft.injuryAreas.length > 0 && (
@@ -459,6 +560,12 @@ export default function AiPlan() {
                 })}
               </div>
 
+              {noSpecialist.length > 0 && !sent && (
+                <div role="note" className="rounded-xl bg-warn-tint border border-warn/60 p-4 text-xs font-semibold text-ink">
+                  {t('aipl.no_specialist_for', 'You have no specialist yet for {fields}. Those parts of the draft will not be sent.').replace('{fields}', fieldList(noSpecialist))}
+                </div>
+              )}
+
               {/* Handoff CTA Bar */}
               <div className="rounded-2xl border border-line bg-white p-5 flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-4 overflow-hidden">
                 <div className="flex items-center gap-3 min-w-0">
@@ -489,7 +596,14 @@ export default function AiPlan() {
               {sent && (
                 <div role="status" className="rounded-xl bg-ok-tint border border-ok/30 p-4 flex items-center gap-3 text-xs font-bold text-[#1d6b3d]">
                   <CircleCheck size={18} className="shrink-0" />
-                  {t('ai.sent_success_generic', 'Sent to your care team. They will review it and publish the final version.')}
+                  <span>
+                    {t('ai.sent_success_generic', 'Sent to your care team. They will review it and publish the final version.')}
+                    {skipped.length > 0 && (
+                      <span className="block font-semibold text-ink mt-1">
+                        {t('aipl.sent_skipped', 'Sent. Not sent, because you have no specialist for it yet: {fields}.').replace('{fields}', fieldList(skipped))}
+                      </span>
+                    )}
+                  </span>
                 </div>
               )}
               {sendErr && (

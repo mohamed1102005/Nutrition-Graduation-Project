@@ -343,7 +343,24 @@ Content-Type: application/json
 # Phase 5: AI Planner & Fallback
 # ==============================================================================
 
+### 37b. AI status: consent, today's usage, which fields have a specialist, profile goal and diet
+# GET {{baseUrl}}/api/ai/status
+# Authorization: Bearer {{loginSara.response.body.data.token}}
+#
+# -> { consent: { accepted, version, acceptedAt }, externalProvider, usage: { used, max, remaining },
+#      fieldsWithoutSpecialist: ["eat"], profileGoal, profileDiet }
+
 ### 38. Generate an AI plan draft (with Knee injury & 4 days/week)
+# Notes:
+# - goal is one of lose_fat, build_muscle, recover_injury, stay_healthy (older labels like "Lose fat" are mapped).
+# - The first request needs "consent": true (otherwise 409 CONSENT_REQUIRED). It is stored with the notice version.
+# - Daily limit per client (AI_DAILY_LIMIT, default 10): 429 AI_DAILY_LIMIT. One draft at a time: 429 AI_BUSY.
+# - Length caps (400 VALIDATION_ERROR when exceeded): goal 40, injuryNotes 500, diet 60, dislikedFoods 300,
+#   allergies 300 (or 20 items of 60), equipment 200 (or 8 items of 40), injuries 12 items with bodyArea 60.
+# - Response: { requestId, source: "ai"|"fallback", provider, fallbackReason, draft, fieldsWithoutSpecialist, usage }
+#   fallbackReason: null | no_key | unsupported_provider | timeout | provider_error | invalid_output
+#   draft: { summary, disclaimer, needsReview, reviewReasons: [{ code, items? }], notApplied: [..],
+#            injuryNotes, injuryAreas, adjustments, move, eat, recover }
 # @name generateAiPlan
 POST {{baseUrl}}/api/ai/plan
 Authorization: Bearer {{loginSara.response.body.data.token}}
@@ -358,11 +375,17 @@ Content-Type: application/json
       "painLevel": 3
     }
   ],
-  "equipment": ["Full gym"],
-  "diet": "High protein"
+  "injuryNotes": "knee rehab, squats limited to 60 degrees",
+  "equipment": ["Full Gym"],
+  "diet": "High protein",
+  "consent": true
 }
 
 ### 39. Send AI draft to specialists for clinical review
+# Creates a draft plan only for each field the client has an active specialist in.
+# Response: { success, requestId, planIds, sentFields, skippedFields }
+# 409 NO_SPECIALIST (no specialist at all), 409 DRAFT_CORRUPT (stored draft damaged or from an old version), 400 ALREADY_SENT.
+# The injury notes and any review reasons are written into the plan summary the specialist reads.
 POST {{baseUrl}}/api/ai/plan/{{generateAiPlan.response.body.data.requestId}}/send
 Authorization: Bearer {{loginSara.response.body.data.token}}
 
