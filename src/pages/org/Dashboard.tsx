@@ -37,6 +37,7 @@ export default function OrgDashboard() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState(false)
 
   const loadData = async () => {
     setLoading(true)
@@ -81,10 +82,14 @@ export default function OrgDashboard() {
     if (!info?.inviteCode) return
     try {
       await navigator.clipboard.writeText(info.inviteCode)
+      setCopyError(false)
       setCopied(true)
       setTimeout(() => setCopied(false), 2500)
     } catch {
-      // Fallback if clipboard API is restricted
+      // Blocked clipboard (insecure page, denied permission): say so, the code is on screen to copy by hand.
+      setCopied(false)
+      setCopyError(true)
+      setTimeout(() => setCopyError(false), 5000)
     }
   }
 
@@ -133,13 +138,39 @@ export default function OrgDashboard() {
   const seatsRemaining = stats?.seatsRemaining ?? info?.seatsRemaining ?? Math.max(0, seatLimit - seatsUsed)
   const occupancyPercent = Math.min(100, Math.round((seatsUsed / seatLimit) * 100))
 
-  const moveCount = stats?.assignmentsByField?.move ?? 0
-  const eatCount = stats?.assignmentsByField?.eat ?? 0
-  const recoverCount = stats?.assignmentsByField?.recover ?? 0
-  const totalAssignments = moveCount + eatCount + recoverCount
+  // The server sends null for any count that would point at one to four people (MIN_COHORT = 5).
+  const approval = info?.approvalStatus ?? 'approved'
+  const approved = approval === 'approved'
+  const hidden = '—'
+  const shown = (n: number | null | undefined) => (n === null || n === undefined ? hidden : n)
+  const hiddenTitle = t('orgp.hidden_small', 'Hidden when fewer than 5 members are involved, to protect their privacy.')
+
+  const moveCount = stats?.assignmentsByField?.move ?? null
+  const eatCount = stats?.assignmentsByField?.eat ?? null
+  const recoverCount = stats?.assignmentsByField?.recover ?? null
+  const pillarHidden = moveCount === null || eatCount === null || recoverCount === null
+  const totalAssignments = (moveCount ?? 0) + (eatCount ?? 0) + (recoverCount ?? 0)
 
   return (
     <div className="space-y-8">
+      {!approved && (
+        <div
+          role="status"
+          className={`p-4 rounded-2xl border text-sm ${approval === 'rejected' ? 'bg-bad-tint/40 border-bad/30 text-ink' : 'bg-warn/10 border-warn/30 text-ink'}`}
+        >
+          <strong className="block font-bold">
+            {approval === 'rejected'
+              ? t('orgp.rejected_title', 'Your organization was not approved')
+              : t('orgp.pending_title', 'Waiting for approval')}
+          </strong>
+          <span className="text-ink-2">
+            {approval === 'rejected'
+              ? `${t('orgp.rejected_body', 'The Rebound team could not approve this registration.')}${info?.reviewNote ? ` ${info.reviewNote}` : ''}`
+              : t('orgp.pending_body', 'The Rebound team reviews every new organization. Until it is approved you will not get an invite code, members cannot join and nothing is sponsored.')}
+          </span>
+        </div>
+      )}
+
       {/* Header with Title and Team Code */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -176,6 +207,7 @@ export default function OrgDashboard() {
           <Btn
             variant="secondary"
             onClick={copyInviteCode}
+            disabled={!info?.inviteCode}
             className="text-xs min-h-9 px-3 gap-1.5 shrink-0"
             aria-label="Copy team invite code"
           >
@@ -192,7 +224,7 @@ export default function OrgDashboard() {
           <Btn
             variant="secondary"
             onClick={rotateInviteCode}
-            disabled={rotating}
+            disabled={rotating || !approved}
             className="text-xs min-h-9 px-3 gap-1.5 shrink-0"
             aria-label={t('org.rotate_aria', 'Create a new invite code')}
           >
@@ -201,7 +233,14 @@ export default function OrgDashboard() {
         </div>
       </div>
 
+      {copyError && (
+        <p role="alert" className="text-sm font-semibold text-bad">
+          {t('orgp.copy_code_failed', 'Could not copy automatically. Select the code and copy it by hand.')}
+        </p>
+      )}
+
       {/* Share Notification Banner */}
+      {approved && (
       <div className="p-4 rounded-2xl bg-paper border border-line flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
         <div className="flex items-start sm:items-center gap-3">
           <ShieldCheck size={20} className="text-ok shrink-0 mt-0.5 sm:mt-0" aria-hidden />
@@ -220,6 +259,7 @@ export default function OrgDashboard() {
           {t('org.view_roster', 'View member roster')} &rarr;
         </Link>
       </div>
+      )}
 
       {/* Seat Capacity Overview Card */}
       <Card className="p-6">
@@ -282,7 +322,7 @@ export default function OrgDashboard() {
           </div>
           <div>
             <span className="num text-3xl font-bold text-ink">
-              {stats?.membersWithAssignment ?? 0}
+              <span title={stats?.membersWithAssignment == null ? hiddenTitle : undefined}>{shown(stats?.membersWithAssignment)}</span>
             </span>
             <p className="text-xs text-ink-2 mt-1">{t('org.stat_assigned_sub', 'Paired with specialist')}</p>
           </div>
@@ -296,7 +336,7 @@ export default function OrgDashboard() {
           </div>
           <div>
             <span className="num text-3xl font-bold text-ink">
-              {stats?.membersWithoutAssignment ?? 0}
+              <span title={stats?.membersWithoutAssignment == null ? hiddenTitle : undefined}>{shown(stats?.membersWithoutAssignment)}</span>
             </span>
             <p className="text-xs text-ink-2 mt-1">{t('org.stat_unassigned_sub', 'Awaiting specialist pairing')}</p>
           </div>
@@ -310,7 +350,7 @@ export default function OrgDashboard() {
           </div>
           <div>
             <span className="num text-3xl font-bold text-ink">
-              {stats?.activeMembersLast7Days ?? 0}
+              <span title={stats?.activeMembersLast7Days == null ? hiddenTitle : undefined}>{shown(stats?.activeMembersLast7Days)}</span>
             </span>
             <p className="text-xs text-ink-2 mt-1">{t('org.stat_active_sub', 'Logged activity this week')}</p>
           </div>
@@ -329,9 +369,12 @@ export default function OrgDashboard() {
               </p>
             </div>
             <span className="text-xs font-bold bg-sand px-2.5 py-1 rounded-full text-ink num">
-              {totalAssignments} {t('org.active_links', 'Active Links')}
+              {pillarHidden ? hidden : totalAssignments} {t('org.active_links', 'Active Links')}
             </span>
           </div>
+          {pillarHidden && (
+            <p className="text-xs text-ink-2 mb-3">{hiddenTitle}</p>
+          )}
 
           <div className="space-y-4 pt-2">
             {/* Move Pillar */}
@@ -341,13 +384,13 @@ export default function OrgDashboard() {
                   <span className="size-2 rounded-full bg-move" aria-hidden />
                   Move (Strength & Conditioning)
                 </span>
-                <span className="num font-bold text-ink">{moveCount}</span>
+                <span className="num font-bold text-ink">{shown(moveCount)}</span>
               </div>
               <div className="w-full h-2 rounded-full bg-paper overflow-hidden border border-line">
                 <div
                   className="h-full bg-move rounded-full transition-[width] duration-500"
                   style={{
-                    width: totalAssignments > 0 ? `${(moveCount / totalAssignments) * 100}%` : '0%',
+                    width: totalAssignments > 0 ? `${((moveCount ?? 0) / totalAssignments) * 100}%` : '0%',
                   }}
                 />
               </div>
@@ -360,13 +403,13 @@ export default function OrgDashboard() {
                   <span className="size-2 rounded-full bg-eat" aria-hidden />
                   Eat (Clinical Nutrition)
                 </span>
-                <span className="num font-bold text-ink">{eatCount}</span>
+                <span className="num font-bold text-ink">{shown(eatCount)}</span>
               </div>
               <div className="w-full h-2 rounded-full bg-paper overflow-hidden border border-line">
                 <div
                   className="h-full bg-eat rounded-full transition-[width] duration-500"
                   style={{
-                    width: totalAssignments > 0 ? `${(eatCount / totalAssignments) * 100}%` : '0%',
+                    width: totalAssignments > 0 ? `${((eatCount ?? 0) / totalAssignments) * 100}%` : '0%',
                   }}
                 />
               </div>
@@ -379,13 +422,13 @@ export default function OrgDashboard() {
                   <span className="size-2 rounded-full bg-recover" aria-hidden />
                   Recover (Physical Therapy & Rehab)
                 </span>
-                <span className="num font-bold text-ink">{recoverCount}</span>
+                <span className="num font-bold text-ink">{shown(recoverCount)}</span>
               </div>
               <div className="w-full h-2 rounded-full bg-paper overflow-hidden border border-line">
                 <div
                   className="h-full bg-recover rounded-full transition-[width] duration-500"
                   style={{
-                    width: totalAssignments > 0 ? `${(recoverCount / totalAssignments) * 100}%` : '0%',
+                    width: totalAssignments > 0 ? `${((recoverCount ?? 0) / totalAssignments) * 100}%` : '0%',
                   }}
                 />
               </div>

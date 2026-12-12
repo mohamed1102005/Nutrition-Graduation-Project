@@ -23,6 +23,8 @@ export default function AdminOrgDetail() {
   const [seatPrice, setSeatPrice] = useState('')
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const [rejectNote, setRejectNote] = useState('')
+  const [rejecting, setRejecting] = useState(false)
 
   const load = () => {
     if (!id) return
@@ -66,6 +68,9 @@ export default function AdminOrgDetail() {
   }
 
   const org = data?.organization
+  // Counts for fewer than 5 members come back as null (MIN_COHORT), the same rule org admins get.
+  const shown = (n: number | null) => (n === null ? '\u2014' : n)
+  const hiddenTitle = t('orgp.hidden_small', 'Hidden when fewer than 5 members are involved, to protect their privacy.')
 
   return (
     <div className="space-y-6">
@@ -91,6 +96,7 @@ export default function AdminOrgDetail() {
                   </p>
                 </div>
               </div>
+              {org.approvalStatus === 'approved' && (
               <Btn
                 variant="secondary"
                 disabled={busy}
@@ -103,7 +109,59 @@ export default function AdminOrgDetail() {
               >
                 {org.status === 'active' ? t('orgs.suspend', 'Suspend organization') : t('orgs.reactivate', 'Reactivate organization')}
               </Btn>
+              )}
             </div>
+
+            {org.approvalStatus !== 'approved' && (
+              <Card className="p-6 border-warn/40" data-testid="org-approval">
+                <h3 className="font-bold text-[18px]">
+                  {org.approvalStatus === 'pending'
+                    ? t('orgp.approval_pending_title', 'Waiting for your approval')
+                    : t('orgp.approval_rejected_title', 'Registration rejected')}
+                </h3>
+                <p className="text-[14px] text-ink-2 mt-1">
+                  {org.approvalStatus === 'pending'
+                    ? t('orgp.approval_pending_body', 'This organization registered itself. Until you approve it, its invite code does not work, nobody can join and nothing is sponsored. Check that it is a real organization first.')
+                    : `${t('orgp.approval_rejected_body', 'This organization stays closed. You can still approve it if this was a mistake.')}${org.reviewNote ? ` ${org.reviewNote}` : ''}`}
+                </p>
+                {rejecting && (
+                  <div className="mt-4 max-w-md">
+                    <Field label={t('orgp.reject_reason', 'Reason (the organization admin sees this)')}>
+                      {(p) => <input {...p} className={inputCls} maxLength={500} value={rejectNote} onChange={(e) => setRejectNote(e.target.value)} />}
+                    </Field>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-3 mt-4">
+                  <Btn
+                    disabled={busy}
+                    onClick={() => run(() => api.approveAdminOrg(org.id), t('orgp.approved_msg', 'Organization approved. Its invite code now works.'))}
+                  >
+                    <Check size={16} aria-hidden /> {t('orgp.approve', 'Approve')}
+                  </Btn>
+                  {org.approvalStatus === 'pending' &&
+                    (rejecting ? (
+                      <>
+                        <Btn
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            run(async () => {
+                              await api.rejectAdminOrg(org.id, rejectNote.trim() || undefined)
+                              setRejecting(false)
+                              setRejectNote('')
+                            }, t('orgp.rejected_msg', 'Organization rejected.'))
+                          }
+                        >
+                          {t('orgp.confirm_reject', 'Confirm rejection')}
+                        </Btn>
+                        <Btn variant="secondary" disabled={busy} onClick={() => setRejecting(false)}>{t('common.cancel', 'Cancel')}</Btn>
+                      </>
+                    ) : (
+                      <Btn variant="secondary" disabled={busy} onClick={() => setRejecting(true)}>{t('orgp.reject', 'Reject')}</Btn>
+                    ))}
+                </div>
+              </Card>
+            )}
 
             {msg && (
               <p role="status" className={`rounded-xl px-4 py-3 font-semibold ${msg.ok ? 'bg-sand' : 'bg-bad-tint text-bad'}`}>{msg.text}</p>
@@ -136,9 +194,9 @@ export default function AdminOrgDetail() {
                   <ShieldCheck size={14} aria-hidden /> {t('orgs.counts_only', 'Counts only. Member health data is never shown here.')}
                 </p>
                 <dl className="mt-4 space-y-3 text-[15px]">
-                  <div className="flex justify-between"><dt className="text-ink-2">{t('orgs.with_specialist', 'Members with a specialist')}</dt><dd className="num font-bold">{org.membersWithSpecialist}</dd></div>
-                  <div className="flex justify-between"><dt className="text-ink-2">{t('orgs.without_specialist', 'Members still waiting')}</dt><dd className="num font-bold">{org.membersWithoutSpecialist}</dd></div>
-                  <div className="flex justify-between"><dt className="text-ink-2">{t('orgs.active_7d', 'Active in the last 7 days')}</dt><dd className="num font-bold">{org.activeMembersLast7Days}</dd></div>
+                  <div className="flex justify-between"><dt className="text-ink-2">{t('orgs.with_specialist', 'Members with a specialist')}</dt><dd className="num font-bold" title={org.suppressed ? hiddenTitle : undefined}>{shown(org.membersWithSpecialist)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-ink-2">{t('orgs.without_specialist', 'Members still waiting')}</dt><dd className="num font-bold" title={org.suppressed ? hiddenTitle : undefined}>{shown(org.membersWithoutSpecialist)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-ink-2">{t('orgs.active_7d', 'Active in the last 7 days')}</dt><dd className="num font-bold" title={org.suppressed ? hiddenTitle : undefined}>{shown(org.activeMembersLast7Days)}</dd></div>
                   <div className="flex justify-between"><dt className="text-ink-2">{t('orgs.sessions_done', 'Sessions delivered')}</dt><dd className="num font-bold">{org.sessionsDelivered}</dd></div>
                   <div className="flex justify-between"><dt className="text-ink-2">{t('orgs.sessions_next', 'Sessions coming up')}</dt><dd className="num font-bold">{org.sessionsUpcoming}</dd></div>
                 </dl>
@@ -179,7 +237,7 @@ export default function AdminOrgDetail() {
                 <h3 className="font-bold text-[18px]">{t('orgs.invoices', 'Invoices')}</h3>
                 <Btn
                   variant="secondary"
-                  disabled={busy}
+                  disabled={busy || org.approvalStatus !== 'approved'}
                   onClick={() => run(() => api.createOrgInvoice(org.id), t('orgs.invoice_issued', 'Last month was invoiced.'))}
                 >
                   <FilePlus2 size={16} aria-hidden /> {t('orgs.invoice_last_month', 'Invoice last month')}
@@ -193,7 +251,7 @@ export default function AdminOrgDetail() {
                     <thead className="text-[12px] text-ink-2 border-b border-line">
                       <tr>
                         <th className="pb-3 font-semibold text-start">{t('orgs.th_period', 'Period')}</th>
-                        <th className="pb-3 font-semibold text-end">{t('orgs.th_seats_billed', 'Seats')}</th>
+                        <th className="pb-3 font-semibold text-end">{t('orgp.th_calc', 'Calculation')}</th>
                         <th className="pb-3 font-semibold text-end">{t('orgs.th_amount', 'Amount')}</th>
                         <th className="pb-3 font-semibold text-start ps-6">{t('orgs.th_status', 'Status')}</th>
                         <th className="pb-3" />
@@ -203,7 +261,11 @@ export default function AdminOrgDetail() {
                       {data.invoices.map((i: OrgInvoice) => (
                         <tr key={i.id}>
                           <td className="py-3 num">{day(i.periodStart)} - {day(i.periodEnd)}<p className="text-[12px] text-ink-2">{i.reference}</p></td>
-                          <td className="py-3 text-end num">{i.seatsBilled}</td>
+                          <td className="py-3 text-end num">
+                            {i.seatDays != null && i.daysInPeriod != null
+                              ? `${i.seatDays} ${t('orgp.seat_days', 'seat-days')} × ${money(i.seatPriceEgp)} ÷ ${i.daysInPeriod}`
+                              : `${i.seatsBilled} × ${money(i.seatPriceEgp)}`}
+                          </td>
                           <td className="py-3 text-end num font-bold">{money(i.amountEgp)}</td>
                           <td className="py-3 ps-6">
                             <span className={`px-2 py-0.5 rounded text-[12px] font-bold ${i.status === 'paid' ? 'bg-ok-tint text-ok' : 'bg-warn-tint text-warn'}`}>

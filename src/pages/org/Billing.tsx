@@ -154,6 +154,33 @@ export default function OrgBillingPage() {
               </Card>
             )}
 
+            <Card className="p-6" data-testid="invoice-calculation">
+              <h3 className="font-bold text-[18px]">{t('orgp.calc_title', 'How your invoice is calculated')}</h3>
+              <p className="text-ink-2 text-[14px] mt-1">
+                {t('orgp.calc_body', 'You pay per seat-day: one member holding a seat for one day. The day someone joins and the day they leave both count, so a member who joins mid-month, or is removed mid-month, is only billed for the days they had a seat.')}
+              </p>
+              <p className="mt-3 px-4 py-3 rounded-xl bg-paper border border-line text-[14px] font-semibold num">
+                {t('orgp.calc_formula', 'Invoice = seat-days in the month × price per seat ÷ days in the month')}
+              </p>
+              {bill.calculation && (
+                <div className="mt-4 p-4 rounded-xl border border-line">
+                  <p className="label text-ink-2">{t('orgp.calc_month', 'This month so far')}</p>
+                  <p className="num text-[15px] mt-1.5">
+                    {t('orgp.calc_so_far', '{seatDays} seat-days × {price} ÷ {days} days = {amount} so far ({elapsed} of {days} days)')
+                      .replace('{seatDays}', String(bill.calculation.currentMonth.accruedSeatDays))
+                      .replace('{price}', money(bill.seatPriceEgp))
+                      .replace(/\{days\}/g, String(bill.calculation.currentMonth.daysInPeriod))
+                      .replace('{amount}', money(bill.calculation.currentMonth.accruedEgp))
+                      .replace('{elapsed}', String(bill.calculation.currentMonth.daysElapsed))}
+                  </p>
+                  <p className="text-[13px] text-ink-2 mt-1.5">
+                    {t('orgp.calc_projected', 'If everyone now in your organization stays until the end of the month: about {amount}.')
+                      .replace('{amount}', money(bill.calculation.currentMonth.projectedEgp))}
+                  </p>
+                </div>
+              )}
+            </Card>
+
             <Card className="p-6">
               <h3 className="font-bold text-[18px] mb-4">{t('billing.invoices', 'Invoices')}</h3>
               {bill.invoices.length === 0 ? (
@@ -165,7 +192,7 @@ export default function OrgBillingPage() {
                       <tr>
                         <th className="pb-3 font-semibold text-start">{t('billing.th_period', 'Period')}</th>
                         <th className="pb-3 font-semibold text-start">{t('billing.th_ref', 'Reference')}</th>
-                        <th className="pb-3 font-semibold text-end">{t('billing.th_seats', 'Seats')}</th>
+                        <th className="pb-3 font-semibold text-end">{t('orgp.th_calc', 'Calculation')}</th>
                         <th className="pb-3 font-semibold text-end">{t('billing.th_amount', 'Amount')}</th>
                         <th className="pb-3 font-semibold text-start ps-6">{t('billing.th_status', 'Status')}</th>
                       </tr>
@@ -175,7 +202,11 @@ export default function OrgBillingPage() {
                         <tr key={i.id}>
                           <td className="py-3 num">{day(i.periodStart)} - {day(i.periodEnd)}</td>
                           <td className="py-3 num text-[12px] font-bold">{i.reference}</td>
-                          <td className="py-3 text-end num">{i.seatsBilled} x {money(i.seatPriceEgp)}</td>
+                          <td className="py-3 text-end num">
+                            {i.seatDays != null && i.daysInPeriod != null
+                              ? `${i.seatDays} ${t('orgp.seat_days', 'seat-days')} × ${money(i.seatPriceEgp)} ÷ ${i.daysInPeriod}`
+                              : `${i.seatsBilled} × ${money(i.seatPriceEgp)}`}
+                          </td>
                           <td className="py-3 text-end num font-bold">{money(i.amountEgp)}</td>
                           <td className="py-3 ps-6">
                             <span className={`px-2 py-0.5 rounded text-[12px] font-bold ${i.status === 'paid' ? 'bg-ok-tint text-ok' : 'bg-warn-tint text-warn'}`}>

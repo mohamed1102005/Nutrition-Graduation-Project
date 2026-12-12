@@ -5,7 +5,7 @@ import { Card, EmptyState, Gate, PageHead, Skeleton, inputCls, type DemoState } 
 import { api, type AdminOrgSummary } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
 
-type Totals = { organizations: number; seatsUsed: number; seatLimit: number; monthlyRunRateEgp: number; invoicedEgp: number; unpaidEgp: number }
+type Totals = { organizations: number; pending?: number; seatsUsed: number; seatLimit: number; monthlyRunRateEgp: number; invoicedEgp: number; unpaidEgp: number }
 
 /**
  * Admin > Organizations (/app/orgs)
@@ -20,6 +20,7 @@ export default function AdminOrgs() {
   const [orgs, setOrgs] = useState<AdminOrgSummary[]>([])
   const [totals, setTotals] = useState<Totals | null>(null)
   const [q, setQ] = useState('')
+  const [onlyPending, setOnlyPending] = useState(false)
 
   const load = (term = q) => {
     setState('loading')
@@ -39,6 +40,7 @@ export default function AdminOrgs() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q])
 
+  const visible = onlyPending ? orgs.filter((o) => o.approvalStatus === 'pending') : orgs
   const cur = lang === 'ar' ? 'ج.م' : 'EGP'
   const money = (n: number) => `${n.toLocaleString('en-US')} ${cur}`
 
@@ -54,6 +56,9 @@ export default function AdminOrgs() {
           <Card className="p-5">
             <div className="flex items-center justify-between text-ink-2"><span className="label">{t('orgs.total_orgs', 'Organizations')}</span><Building2 size={18} aria-hidden /></div>
             <p className="num text-[32px] leading-none mt-3">{totals.organizations}</p>
+            {(totals.pending ?? 0) > 0 && (
+              <p className="text-[13px] font-semibold text-warn mt-2">{t('orgp.pending_count', '{n} waiting for approval').replace('{n}', String(totals.pending))}</p>
+            )}
           </Card>
           <Card className="p-5">
             <div className="flex items-center justify-between text-ink-2"><span className="label">{t('orgs.total_seats', 'Seats in use')}</span><Users size={18} aria-hidden /></div>
@@ -72,7 +77,8 @@ export default function AdminOrgs() {
         </div>
       )}
 
-      <div className="relative max-w-sm">
+      <div className="flex flex-wrap items-center gap-4">
+      <div className="relative max-w-sm flex-1 min-w-[220px]">
         <Search size={16} className="absolute start-3 top-1/2 -translate-y-1/2 text-ink-2" aria-hidden />
         <input
           className={`${inputCls} ps-9`}
@@ -82,9 +88,14 @@ export default function AdminOrgs() {
           onChange={(e) => setQ(e.target.value)}
         />
       </div>
+      <label className="inline-flex items-center gap-2 text-[14px] font-semibold min-h-11">
+        <input type="checkbox" checked={onlyPending} onChange={(e) => setOnlyPending(e.target.checked)} />
+        {t('orgp.only_pending', 'Waiting for approval only')}
+      </label>
+      </div>
 
       <Gate
-        state={state === 'loaded' && orgs.length === 0 ? 'empty' : state}
+        state={state === 'loaded' && visible.length === 0 ? 'empty' : state}
         retry={() => load()}
         skeleton={<Skeleton className="h-72" />}
         empty={<Card><EmptyState title={t('orgs.empty', 'No organizations found')} text={t('orgs.empty_sub', 'Organizations appear here when they register.')} /></Card>}
@@ -103,7 +114,7 @@ export default function AdminOrgs() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {orgs.map((o) => {
+              {visible.map((o) => {
                 const pct = Math.min(100, Math.round((o.seatsUsed / o.seatLimit) * 100))
                 return (
                   <tr key={o.id} className="hover:bg-paper/50">
@@ -111,6 +122,8 @@ export default function AdminOrgs() {
                       <Link to={`/app/orgs/${o.id}`} className="font-bold hover:underline">{o.name}</Link>
                       <p className="text-[12px] text-ink-2 capitalize">
                         {o.type}
+                        {o.approvalStatus === 'pending' && <span className="ms-2 px-2 py-0.5 rounded bg-warn-tint text-warn font-bold">{t('orgp.badge_pending', 'Waiting for approval')}</span>}
+                        {o.approvalStatus === 'rejected' && <span className="ms-2 px-2 py-0.5 rounded bg-bad-tint text-bad font-bold">{t('orgp.badge_rejected', 'Rejected')}</span>}
                         {o.status === 'suspended' && <span className="ms-2 px-2 py-0.5 rounded bg-bad-tint text-bad font-bold">{t('orgs.suspended', 'Suspended')}</span>}
                       </p>
                     </td>

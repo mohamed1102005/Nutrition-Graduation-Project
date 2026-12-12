@@ -1112,7 +1112,6 @@ export function RegisterOrg() {
   })
   const [err, setErr] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(false)
-  const [copied, setCopied] = useState(false)
   const [createdOrg, setCreatedOrg] = useState<{
     name: string
     inviteCode: string
@@ -1161,18 +1160,8 @@ export function RegisterOrg() {
     }
   }
 
-  const copyCode = async () => {
-    if (!createdOrg) return
-    try {
-      await navigator.clipboard.writeText(createdOrg.inviteCode)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2500)
-    } catch {
-      // Fallback
-    }
-  }
-
-  // One-time success view displayed immediately after organization creation
+  // Shown right after registering. A self-registered organization is always "pending": the
+  // invite code is not shown (it does not work yet) until a platform admin approves it.
   if (createdOrg) {
     return (
       <AuthLayout wide>
@@ -1180,38 +1169,14 @@ export function RegisterOrg() {
           <div className="size-16 rounded-2xl bg-ok/10 text-ok flex items-center justify-center mx-auto mb-4">
             <Check size={32} strokeWidth={2.5} />
           </div>
-          <h1 className="h-display text-[28px] sm:text-[32px]">{t('auth.org_registered_title', 'Organization Registered!')}</h1>
+          <h1 className="h-display text-[28px] sm:text-[32px]">{t('orgp.reg_received_title', 'Registration received')}</h1>
           <p className="text-ink-2 mt-2 max-w-md mx-auto">
-            <strong>{createdOrg.name}</strong> {t('auth.org_registered_sub', 'has been registered with sponsored member seats.')}
+            <strong>{createdOrg.name}</strong> {t('orgp.reg_received_sub', 'is waiting for approval by the Rebound team.')}
           </p>
 
-          <div className="mt-8 p-6 bg-paper rounded-2xl border border-line text-left">
-            <span className="text-[14px] font-semibold text-ink-2 block mb-2">
-              {t('auth.team_invite_code', 'Your Team Invite Code')}
-            </span>
-            <div className="flex items-center justify-between gap-3 bg-white p-4 rounded-xl border border-line">
-              <span className="h-display text-[28px] tabular-nums tracking-widest text-ink select-all">
-                {createdOrg.inviteCode}
-              </span>
-              <Btn
-                type="button"
-                variant="secondary"
-                onClick={copyCode}
-                className="gap-2 shrink-0 min-h-10 text-sm"
-              >
-                {copied ? (
-                  <>
-                    <Check size={16} className="text-ok" /> {t('auth.copied', 'Copied!')}
-                  </>
-                ) : (
-                  <>
-                    <Copy size={16} /> {t('auth.copy_code', 'Copy code')}
-                  </>
-                )}
-              </Btn>
-            </div>
-            <p className="text-xs text-ink-2 mt-3 leading-relaxed">
-              {t('auth.invite_code_instruction', 'Share this code with your members. They will enter it on the join page to activate their sponsored membership immediately without payment.')}
+          <div className="mt-8 p-6 bg-paper rounded-2xl border border-line text-left rtl:text-right">
+            <p className="text-sm text-ink-2 leading-relaxed">
+              {t('orgp.reg_received_body', 'We check every new organization before it can sponsor members. Until it is approved you will not get an invite code, nobody can join and nothing is sponsored. You can sign in at any time to see where it stands.')}
             </p>
           </div>
 
