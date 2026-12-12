@@ -26,39 +26,59 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
   const { t } = useLanguage()
   const [checking, setChecking] = useState(false)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  // The live application (status, the reviewer's reason, what blocks approval). The `user` prop is only
+  // what was true when the page opened, so everything that can change comes from here.
+  const [app, setApp] = useState<any>(null)
+  const [resubmitting, setResubmitting] = useState(false)
 
-  const isRejected = user?.approvalStatus === 'rejected'
+  const status: string = app?.approvalStatus ?? user?.approvalStatus ?? 'pending'
+  const isRejected = status === 'rejected'
 
-  // Check quietly every 15 seconds so the page opens by itself once an admin approves.
+  const refresh = async () => {
+    const res = await api.getSpecialistApplication()
+    setApp(res.application)
+    if (res.application.approvalStatus === 'approved') {
+      if (onApproved) onApproved()
+      else window.location.reload()
+    }
+    return res.application
+  }
+
+  // Check quietly every 15 seconds so the page follows the review: approved opens the workspace,
+  // rejected shows the reason.
   useEffect(() => {
-    if (isRejected) return
-    const timer = setInterval(() => {
-      api.getMe().then((u) => { if (u?.approvalStatus === 'approved') onApproved?.() }).catch(() => {})
-    }, 15000)
+    refresh().catch(() => {})
+    const timer = setInterval(() => { refresh().catch(() => {}) }, 15000)
     return () => clearInterval(timer)
-  }, [isRejected, onApproved])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const checkStatus = async () => {
     setChecking(true)
     setStatusMsg(null)
     try {
-      const refreshedUser = await api.getMe()
-      if (refreshedUser?.approvalStatus === 'approved') {
-        setStatusMsg('Congratulations! Your account has been approved.')
-        if (onApproved) {
-          onApproved()
-        } else {
-          window.location.reload()
-        }
-      } else if (refreshedUser?.approvalStatus === 'rejected') {
-        setStatusMsg('Application status: Rejected. Please contact compliance.')
-      } else {
-        setStatusMsg('Application is still in review by the medical compliance team.')
-      }
+      const a = await refresh()
+      if (a.approvalStatus === 'approved') setStatusMsg(t('qas.wa_msg_approved', 'Your account has been approved.'))
+      else if (a.approvalStatus === 'rejected') setStatusMsg(t('qas.wa_msg_rejected', 'Your application was not approved. The reason is below.'))
+      else setStatusMsg(t('qas.wa_msg_review', 'Your application is still in review.'))
     } catch {
-      setStatusMsg('Unable to refresh status right now. Please try again.')
+      setStatusMsg(t('qas.wa_msg_failed', 'Unable to refresh status right now. Please try again.'))
     } finally {
       setChecking(false)
+    }
+  }
+
+  const resubmit = async () => {
+    setResubmitting(true)
+    setStatusMsg(null)
+    try {
+      const res = await api.resubmitSpecialistApplication()
+      setApp(res.application)
+      setStatusMsg(t('qas.wa_resubmitted', 'Sent for review again.'))
+    } catch (err: any) {
+      setStatusMsg(err?.message || t('qas.wa_resubmit_failed', 'Could not send your application again. Please try again.'))
+    } finally {
+      setResubmitting(false)
     }
   }
 
@@ -69,10 +89,10 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
 
   const roleLabel =
     user?.type === 'physical_therapist'
-      ? 'Physical Therapist'
+      ? t('qas.role_pt', 'Physical Therapist')
       : user?.type === 'nutritionist'
-      ? 'Clinical Dietitian'
-      : 'Personal Trainer'
+      ? t('qas.role_rd', 'Clinical Dietitian')
+      : t('qas.role_trainer', 'Personal Trainer')
 
   const svcType =
     user?.type === 'physical_therapist'
@@ -82,13 +102,13 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
       : 'move'
 
   // Only what the applicant really submitted: no invented files.
-  const docs: any[] = Array.isArray(user?.documents) ? user.documents : []
+  const docs: any[] = Array.isArray(app?.documents) ? app.documents : Array.isArray(user?.documents) ? user.documents : []
   const [savedRate, setSavedRate] = useState<number | null>(null)
   const [rateInput, setRateInput] = useState('')
   const [rateErr, setRateErr] = useState('')
-  const rate = savedRate ?? (Number(user?.rateEgp) || 0)
+  const rate = savedRate ?? (Number(app?.rateEgp ?? user?.rateEgp) || 0)
   const years = Number(user?.yearsExperience) || 0
-  const needsRate = !isRejected && rate <= 0
+  const needsRate = app ? Boolean(app.needsRate) && rate <= 0 : rate <= 0
 
   return (
     <div className="max-w-3xl mx-auto py-8 px-4 sm:px-6">
@@ -133,7 +153,7 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
 
         <p className="text-ink-2 text-[15px] sm:text-[16px] leading-relaxed mb-6">
           {isRejected
-            ? t('waiting_approval.desc_rejected', 'Our clinical compliance team reviewed your submitted documents and could not verify your syndicate registration or credentials. Please review the details below or contact our team.')
+            ? t('qas.wa_desc_rejected', 'The review team did not approve your application. Read the reason below, fix what it asks for, then send it for review again.')
             : t('waiting_approval.desc_pending', 'Thank you for applying to join Rebound. We verify the identity, medical syndicate license, and degree qualifications of every practitioner before granting access to patient charts and booking tools.')}
         </p>
 
@@ -146,9 +166,9 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
             <div className="flex items-start gap-3">
               <CheckCircle2 size={20} className="text-[#1d6b3d] shrink-0 mt-0.5" />
               <div>
-                <p className="text-[14px] font-bold text-ink">Application & Credentials Submitted</p>
+                <p className="text-[14px] font-bold text-ink">{t('qas.wa_step1', 'Application submitted')}</p>
                 <p className="text-[13px] text-ink-2">
-                  Dossier received with legal identification and credentials.
+                  {t('qas.wa_step1_body', 'We received your details and credentials.')}
                 </p>
               </div>
             </div>
@@ -163,12 +183,12 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
               </div>
               <div>
                 <p className="text-[14px] font-bold text-ink">
-                  {isRejected ? 'Compliance Verification Flagged' : 'Medical Board Verification (In Progress)'}
+                  {isRejected ? t('qas.wa_step2_rejected', 'Review finished: not approved') : t('qas.wa_step2', 'Credential review (in progress)')}
                 </p>
                 <p className="text-[13px] text-ink-2">
                   {isRejected
-                    ? 'Our compliance director flagged issues with the credentials. See email for feedback.'
-                    : 'Our clinical team is checking your Syndicate registration and practice certificates against Egyptian official health registries (typically 24–48 hours).'}
+                    ? t('qas.wa_step2_rejected_body', 'The reviewer\'s reason is shown below.')
+                    : t('qas.wa_step2_body', 'The review team is checking your identity and credentials. This page updates by itself when there is a decision.')}
                 </p>
               </div>
             </div>
@@ -176,9 +196,9 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
             <div className="flex items-start gap-3 opacity-60">
               <div className="size-5 rounded-full border-2 border-line bg-paper flex items-center justify-center shrink-0 mt-0.5" />
               <div>
-                <p className="text-[14px] font-bold text-ink">Clinical Workspace Activation</p>
+                <p className="text-[14px] font-bold text-ink">{t('qas.wa_step3', 'Workspace opens')}</p>
                 <p className="text-[13px] text-ink-2">
-                  Patient care roster, video consultation rooms, and calendar slots become available automatically once approved.
+                  {t('qas.wa_step3_body', 'Your clients, session rooms and schedule become available as soon as you are approved.')}
                 </p>
               </div>
             </div>
@@ -216,14 +236,28 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
           </div>
         )}
 
+        {isRejected && (
+          <div role="alert" className="mb-6 rounded-2xl border border-[#a02a2a]/30 bg-bad-tint p-5">
+            <p className="font-bold text-[14px] text-[#a02a2a] flex items-center gap-2">
+              <ShieldAlert size={16} aria-hidden /> {t('qas.wa_reason_title', 'Reason from the review team')}
+            </p>
+            <p className="text-[14px] text-ink mt-1 whitespace-pre-line">{app?.rejectionReason || t('qas.wa_reason_none', 'No reason was written. Contact the review team below.')}</p>
+          </div>
+        )}
+
         {/* Action Controls */}
         <div className="flex flex-wrap items-center gap-3 pt-2">
+          {isRejected && !app?.organizationSpecialist && (
+            <Btn onClick={resubmit} disabled={resubmitting || needsRate}>
+              {resubmitting ? t('qas.wa_resubmitting', 'Sending...') : t('qas.wa_resubmit', 'Send for review again')}
+            </Btn>
+          )}
           <Btn onClick={checkStatus} disabled={checking}>
             <RefreshCw size={18} className={checking ? 'animate-spin' : ''} />
-            {checking ? 'Checking Status...' : 'Check Approval Status'}
+            {checking ? t('qas.wa_checking', 'Checking...') : t('qas.wa_check', 'Check approval status')}
           </Btn>
           <Btn variant="secondary" onClick={handleLogout}>
-            <LogOut size={18} /> Log out
+            <LogOut size={18} /> {t('qas.wa_logout', 'Log out')}
           </Btn>
         </div>
 
@@ -239,34 +273,34 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
       <Card className="p-6 sm:p-7 border-line">
         <h2 className="font-bold text-[18px] text-ink mb-4 flex items-center gap-2">
           <FileText size={20} className="text-ink-2" />
-          Submitted Application Dossier
+          {t('qas.wa_dossier', 'Your application')}
         </h2>
 
         <div className="grid sm:grid-cols-2 gap-4 pb-5 border-b border-line text-[14px]">
           <div>
-            <p className="text-ink-2 text-xs font-semibold">Practitioner Name</p>
-            <p className="font-bold text-ink text-[16px] mt-0.5">{user?.name || 'Dr. Specialist'}</p>
+            <p className="text-ink-2 text-xs font-semibold">{t('qas.wa_name', 'Name')}</p>
+            <p className="font-bold text-ink text-[16px] mt-0.5">{user?.name || '—'}</p>
           </div>
           <div>
-            <p className="text-ink-2 text-xs font-semibold">Account Email</p>
-            <p className="font-medium text-ink mt-0.5">{user?.email || 'N/A'}</p>
+            <p className="text-ink-2 text-xs font-semibold">{t('qas.wa_email', 'Account email')}</p>
+            <p className="font-medium text-ink mt-0.5">{user?.email || '—'}</p>
           </div>
           <div>
-            <p className="text-ink-2 text-xs font-semibold">National ID / Passport</p>
+            <p className="text-ink-2 text-xs font-semibold">{t('qas.wa_national', 'National ID / Passport')}</p>
             <p className="font-mono font-medium text-ink mt-0.5">{user?.nationalId || t('wpc.wa_not_provided', 'Not provided')}</p>
           </div>
           <div>
-            <p className="text-ink-2 text-xs font-semibold">Syndicate License ID</p>
+            <p className="text-ink-2 text-xs font-semibold">{t('qas.wa_syndicate', 'Syndicate license ID')}</p>
             <p className="font-mono font-medium text-ink mt-0.5">{user?.syndicateId || t('wpc.wa_not_provided', 'Not provided')}</p>
           </div>
           <div>
-            <p className="text-ink-2 text-xs font-semibold">Practice City & Experience</p>
+            <p className="text-ink-2 text-xs font-semibold">{t('qas.wa_city_exp', 'City and experience')}</p>
             <p className="font-medium text-ink mt-0.5">
               {[user?.city, years > 0 ? t('wpc.wa_years', '{n} years experience').replace('{n}', String(years)) : ''].filter(Boolean).join(' · ') || t('wpc.wa_not_provided', 'Not provided')}
             </p>
           </div>
           <div>
-            <p className="text-ink-2 text-xs font-semibold">Standard Session Rate</p>
+            <p className="text-ink-2 text-xs font-semibold">{t('qas.wa_rate_title', 'Session rate')}</p>
             <p className="font-bold text-ink mt-0.5">
               {rate > 0 ? t('wpc.wa_rate', '{rate} EGP / session').replace('{rate}', String(rate)) : t('wpc.wa_not_set', 'Not set yet')}
             </p>
@@ -275,7 +309,7 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
 
         {/* Attached Documents */}
         <div className="pt-4">
-          <p className="text-ink-2 text-xs font-semibold mb-3">Submitted Legal Documents</p>
+          <p className="text-ink-2 text-xs font-semibold mb-3">{t('qas.wa_docs', 'Documents')}</p>
           {docs.length === 0 && <p className="text-[13px] text-ink-2">{t('wpc.wa_no_docs', 'No documents on file')}</p>}
           <div className="grid sm:grid-cols-2 gap-2.5">
             {docs.map((doc: any, i: number) => (
@@ -285,8 +319,8 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
               >
                 <FileText size={18} className="text-ink-2 shrink-0" />
                 <div className="overflow-hidden">
-                  <p className="font-semibold text-[13px] text-ink truncate">{doc.name || 'Document'}</p>
-                  <p className="text-[11px] text-ink-2">{doc.size ? `${doc.size} · ` : ''}Under Review</p>
+                  <p className="font-semibold text-[13px] text-ink truncate">{doc.name || t('qas.wa_doc', 'Document')}</p>
+                  <p className="text-[11px] text-ink-2">{doc.size ? `${doc.size} · ` : ''}{isRejected ? t('qas.wa_doc_reviewed', 'Reviewed') : t('qas.wa_doc_review', 'Under review')}</p>
                 </div>
               </div>
             ))}
@@ -295,7 +329,7 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
 
         {/* Clinical compliance contact prompt */}
         <div className="mt-6 pt-4 border-t border-line flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-[13px] text-ink-2">
-          <span>Need to update your license documents or have questions?</span>
+          <span>{t('qas.wa_help', 'Need to update your documents or have questions?')}</span>
           <a
             href="mailto:compliance@rebound.eg?subject=Specialist%20Verification%20Inquiry"
             className="inline-flex items-center gap-1.5 font-bold text-ink hover:underline underline-offset-4"
