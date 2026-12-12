@@ -14,6 +14,7 @@ import { toCamelCase } from '../utils/case.js'
 import { optionalAuth, requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
+import { ensureSlotsFor } from '../services/slots.js'
 
 const router = Router()
 
@@ -331,6 +332,9 @@ router.get('/:id/slots', optionalAuth, (req, res) => {
   }
 
   const { from, to } = req.query
+
+  // A calendar that ran dry (a long-running server, an old database) is topped up when someone looks.
+  ensureSlotsFor(specialistId)
 
   let query = `
     SELECT id, specialist_id, starts_at, ends_at

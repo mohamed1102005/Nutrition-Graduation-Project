@@ -15,6 +15,18 @@
 import { createHash } from 'node:crypto'
 import db from '../db/connection.js'
 
+// A database created before this feature has no table for it (there are no migrations): add it.
+db.exec(`CREATE TABLE IF NOT EXISTS idempotency_keys (
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key          TEXT    NOT NULL,
+  endpoint     TEXT    NOT NULL,
+  request_hash TEXT    NOT NULL,
+  status_code  INTEGER NOT NULL,
+  response     TEXT    NOT NULL,
+  created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  PRIMARY KEY (user_id, key)
+)`)
+
 const KEY_PATTERN = /^[A-Za-z0-9._:-]{8,120}$/
 
 export function idempotent(endpoint) {

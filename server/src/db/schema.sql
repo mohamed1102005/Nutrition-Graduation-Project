@@ -114,6 +114,14 @@ CREATE TABLE availability_slots (
   UNIQUE (specialist_id, starts_at)
 );
 
+-- Times a specialist removed from their calendar. Deleting a slot leaves no row behind, so without
+-- this the daily top-up would reopen it. Default slots are never created for a blocked time.
+CREATE TABLE blocked_slots (
+  specialist_id INTEGER NOT NULL REFERENCES specialists(user_id) ON DELETE CASCADE,
+  starts_at     TEXT    NOT NULL,
+  PRIMARY KEY (specialist_id, starts_at)
+);
+
 -- Which specialists work with which client (assignments linking a member to a specialist)
 CREATE TABLE care_team (
   client_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

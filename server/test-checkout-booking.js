@@ -5,7 +5,8 @@
 // the client did not choose, an unavailable specialist) leaves nothing behind and the retry works;
 // double submits and retries with an Idempotency-Key never pay twice; unique references; packages
 // (the first booking buys, later ones spend credits, cancelling returns a credit); the 12-hour
-// window as the server reports it; org members (sponsored, 0 EGP); and Cairo-time default slots.
+// window as the server reports it; org members (sponsored, 0 EGP); Cairo-time default slots; and calendars
+// that ran dry (an old database) being topped up without touching blocked, hand-made or booked slots.
 //
 // Run `npm run db:reset` first. This suite mutates the database.
 // Port: TEST_PORT (default 4012).
@@ -13,7 +14,8 @@
 import assert from 'node:assert'
 import app from './src/app.js'
 import db from './src/db/connection.js'
-import { generateDefaultSlotsForSpecialist } from './src/services/slots.js'
+import { generateDefaultSlotsForSpecialist, refillAllSpecialistSlots, recordBlockedSlot, cairoWallTimeToUtc } from './src/services/slots.js'
+import { addDays, cairoToday } from './src/utils/time.js'
 
 const PORT = Number(process.env.TEST_PORT) || 4012
 const base = `http://localhost:${PORT}/api`
@@ -319,6 +321,85 @@ async function run() {
     }
     assert.ok([...times].every((t) => ['10:00', '12:30', '15:00', '17:30'].includes(t)), `slot times in Cairo: ${[...times]}`)
     ok('Default slots are 10:00 / 12:30 / 15:00 / 17:30 on Cairo clocks and never on a Cairo Friday')
+
+    // ── A database whose calendars ran dry ───────────────────────────────
+    console.log('--- Stale calendars ---')
+    const nowIso = () => iso(Date.now())
+    const approved = db
+      .prepare("SELECT s.user_id AS id, s.organization_id AS org FROM specialists s JOIN users u ON u.id = s.user_id WHERE s.approval_status = 'approved' AND u.status = 'active'")
+      .all()
+    assert.ok(approved.length >= 6 && approved.some((x) => x.org) && approved.some((x) => !x.org), 'platform and organization specialists in the seed')
+    const futureFree = (id) => count('SELECT COUNT(*) c FROM availability_slots WHERE specialist_id = ? AND is_booked = 0 AND starts_at > ?', id, nowIso())
+
+    // Simulate an old database: every free future slot is gone (a seed that ran weeks ago).
+    db.prepare('DELETE FROM availability_slots WHERE is_booked = 0 AND starts_at > ? AND id NOT IN (SELECT slot_id FROM bookings)').run(nowIso())
+    // (a freed slot of a cancelled booking cannot be deleted: it ages into the past instead)
+    db.prepare("UPDATE availability_slots SET starts_at = strftime('%Y-%m-%dT%H:%M:%SZ', starts_at, '-60 days'), ends_at = strftime('%Y-%m-%dT%H:%M:%SZ', ends_at, '-60 days') WHERE is_booked = 0 AND starts_at > ?").run(nowIso())
+    for (const sp of approved) assert.strictEqual(futureFree(sp.id), 0)
+
+    // Karim: one booked slot, one day he took off (a blocked time), one day he built by hand.
+    const bookedSlot = freshSlot(karimId, 30)
+    db.prepare('UPDATE availability_slots SET is_booked = 1 WHERE id = ?').run(bookedSlot)
+    const bookedBefore = db.prepare('SELECT * FROM availability_slots WHERE id = ?').get(bookedSlot)
+    const notFriday = (from) => {
+      let d = addDays(cairoToday(), from)
+      while (new Date(`${d}T12:00:00Z`).getUTCDay() === 5) d = addDays(d, 1)
+      return d
+    }
+    const offDay = notFriday(3)
+    let ownDay = notFriday(5)
+    if (ownDay === offDay) ownDay = notFriday(6)
+    recordBlockedSlot(karimId, iso(cairoWallTimeToUtc(offDay, '10:00').getTime()))
+    const ownStart = cairoWallTimeToUtc(ownDay, '11:07')
+    db.prepare('INSERT INTO availability_slots (specialist_id, starts_at, ends_at, is_booked) VALUES (?, ?, ?, 0)').run(karimId, iso(ownStart.getTime()), iso(ownStart.getTime() + 30 * 60000))
+    const dayRows = (id, day) =>
+      count(
+        'SELECT COUNT(*) c FROM availability_slots WHERE specialist_id = ? AND starts_at >= ? AND starts_at < ?',
+        id,
+        iso(cairoWallTimeToUtc(day, '00:00').getTime()),
+        iso(cairoWallTimeToUtc(addDays(day, 1), '00:00').getTime())
+      )
+
+    const topUp = refillAllSpecialistSlots()
+    assert.ok(topUp > 100, `the top-up added slots (${topUp})`)
+    for (const sp of approved) {
+      assert.ok(futureFree(sp.id) >= 8, `specialist ${sp.id} has free future slots after the top-up`)
+      const last = db.prepare('SELECT MAX(starts_at) AS m FROM availability_slots WHERE specialist_id = ?').get(sp.id).m
+      assert.ok(new Date(last).getTime() > Date.now() + 11 * 86400000, `specialist ${sp.id} has slots about 14 days ahead`)
+    }
+    ok('Every approved specialist (platform and organization) has free slots 14 days ahead again')
+
+    assert.deepStrictEqual(db.prepare('SELECT * FROM availability_slots WHERE id = ?').get(bookedSlot), bookedBefore)
+    assert.strictEqual(dayRows(karimId, offDay), 0, 'a day with a blocked time stays closed')
+    assert.strictEqual(dayRows(karimId, ownDay), 1, 'a day the specialist built by hand is left as it is')
+    assert.strictEqual(refillAllSpecialistSlots(), 0, 'a second top-up adds nothing')
+    ok('Booked, blocked and hand-made slots are untouched, and the top-up is repeatable')
+
+    const pending = db.prepare("SELECT user_id AS id FROM specialists WHERE approval_status != 'approved' LIMIT 1").get()
+    if (pending) assert.strictEqual(count('SELECT COUNT(*) c FROM availability_slots WHERE specialist_id = ? AND starts_at > ?', pending.id, nowIso()), 0)
+    ok('A specialist who is not approved gets no slots')
+
+    // A client opening the calendar of a specialist who ran dry (a long-running server) tops it up on the spot.
+    const dryId = approved.find((x) => x.id !== karimId && !x.org).id
+    db.prepare('DELETE FROM availability_slots WHERE specialist_id = ? AND is_booked = 0 AND starts_at > ? AND id NOT IN (SELECT slot_id FROM bookings)').run(dryId, nowIso())
+    db.prepare("UPDATE availability_slots SET starts_at = strftime('%Y-%m-%dT%H:%M:%SZ', starts_at, '-60 days'), ends_at = strftime('%Y-%m-%dT%H:%M:%SZ', ends_at, '-60 days') WHERE specialist_id = ? AND is_booked = 0 AND starts_at > ?").run(dryId, nowIso())
+    assert.strictEqual(futureFree(dryId), 0)
+    r = await call('GET', `/specialists/${dryId}/slots`, a.token)
+    assert.strictEqual(r.status, 200)
+    assert.ok(r.json.data.slots.length >= 8, 'the slots endpoint tops up an empty calendar')
+    ok('GET /specialists/:id/slots tops up a specialist whose calendar ran dry')
+
+    // A time a specialist blocks through the portal is remembered and never reopened.
+    const karimLogin = await login('karim@demo.com')
+    const blockMe = db.prepare('SELECT id, starts_at FROM availability_slots WHERE specialist_id = ? AND is_booked = 0 AND starts_at > ? ORDER BY starts_at LIMIT 1').get(karimId, nowIso())
+    r = await call('DELETE', `/specialist/schedule/slots/${blockMe.id}`, karimLogin.token)
+    assert.strictEqual(r.status, 200)
+    refillAllSpecialistSlots()
+    assert.strictEqual(count('SELECT COUNT(*) c FROM availability_slots WHERE specialist_id = ? AND starts_at = ?', karimId, blockMe.starts_at), 0)
+    r = await call('POST', '/specialist/schedule/slots', karimLogin.token, { startsAt: blockMe.starts_at })
+    assert.strictEqual(r.status, 201)
+    assert.strictEqual(count('SELECT COUNT(*) c FROM blocked_slots WHERE specialist_id = ? AND starts_at = ?', karimId, blockMe.starts_at), 0)
+    ok('A slot removed in the specialist portal stays removed; opening it again clears the block')
 
     console.log('\nAll checkout + booking checks passed.')
   } finally {
