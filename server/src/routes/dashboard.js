@@ -8,6 +8,7 @@ import { Router } from 'express'
 import db from '../db/connection.js'
 import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
+import { mapTypeToField } from './org.js'
 import { cairoToday, addDays, daysBetween, mondayOf, isoWeekday } from '../utils/time.js'
 
 const router = Router()
@@ -208,6 +209,41 @@ router.get('/today', requireAuth, requireRole('client'), (req, res) => {
       }
     : null
 
+  // 8. The client's active care team and the lowest pain limit their plans set (both can be empty)
+  const careTeam = db
+    .prepare(
+      `SELECT s.user_id AS id, u.name, s.type
+       FROM care_team ct
+       JOIN specialists s ON s.user_id = ct.specialist_id
+       JOIN users u ON u.id = s.user_id
+       WHERE ct.client_id = ? AND ct.status = 'active'
+       ORDER BY ct.created_at ASC`
+    )
+    .all(clientId)
+    .map((r) => ({ id: r.id, name: r.name, type: r.type, field: String(mapTypeToField(r.type)).toLowerCase() }))
+
+  const painLimit =
+    db
+      .prepare(
+        `SELECT MIN(pi.pain_limit) AS min_limit
+         FROM plan_items pi JOIN plans p ON p.id = pi.plan_id
+         WHERE p.client_id = ? AND p.status = 'active' AND pi.pain_limit IS NOT NULL`
+      )
+      .get(clientId)?.min_limit ?? null
+
+  // 9. The next training day after today in the active move plan
+  const nextWorkoutRow = db
+    .prepare(
+      `SELECT pi.day_of_week, pi.title
+       FROM plan_items pi JOIN plans p ON p.id = pi.plan_id
+       WHERE p.client_id = ? AND p.status = 'active' AND p.service = 'move' AND pi.day_of_week > ?
+       ORDER BY pi.day_of_week ASC, pi.position ASC LIMIT 1`
+    )
+    .get(clientId, dbDow)
+  const nextWorkout = nextWorkoutRow
+    ? { dayOfWeek: nextWorkoutRow.day_of_week, title: nextWorkoutRow.title }
+    : null
+
   res.json({
     data: {
       date: todayStr,
@@ -220,7 +256,10 @@ router.get('/today', requireAuth, requireRole('client'), (req, res) => {
         workoutsTarget,
         streakDays,
         latestPain,
+        painLimit,
       },
+      careTeam,
+      nextWorkout,
       plan,
       nextSession,
       latestNote,
