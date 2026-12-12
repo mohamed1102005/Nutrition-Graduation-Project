@@ -16,9 +16,13 @@ const app = express()
 
 // Allow requests from the Vite dev server (and future production origin).
 // The CLIENT_ORIGIN env var is set in .env; CORS will block any other origin.
-// In development any localhost port is fine (Vite may pick 8443, 5173, 5174 ...).
+// In development any localhost port is fine (Vite may pick 8443, 5173, 5174 ...), and so is any
+// private-network address (192.168.x.x, 10.x.x.x, 172.16-31.x.x), because Vite listens on 0.0.0.0 and the
+// app is often opened from a phone or another machine through the LAN IP.
 // In production only CLIENT_ORIGIN is allowed.
-const isLocalOrigin = (o) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o)
+const LOCAL_ORIGIN =
+  /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|10(\.\d{1,3}){3}|192\.168(\.\d{1,3}){2}|172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2})(:\d+)?$/
+const isLocalOrigin = (o) => LOCAL_ORIGIN.test(o)
 app.use(
   cors({
     origin: (origin, cb) => {
