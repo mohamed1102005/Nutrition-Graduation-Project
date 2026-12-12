@@ -45,6 +45,7 @@ import profileRoutes from './routes/profile.js'
 import specialistPortalRoutes from './routes/specialistPortal.js'
 import specialistsRoutes from './routes/specialists.js'
 import bookingsRoutes from './routes/bookings.js'
+import sessionsRoutes from './routes/sessions.js'
 import dashboardRoutes from './routes/dashboard.js'
 import plansRoutes from './routes/plans.js'
 import completionsRoutes from './routes/completions.js'
@@ -68,6 +69,7 @@ app.use('/api/profile', profileRoutes)
 app.use('/api/specialist', specialistPortalRoutes)
 app.use('/api/specialists', specialistsRoutes)
 app.use('/api/bookings', bookingsRoutes)
+app.use('/api/sessions', sessionsRoutes)
 app.use('/api/dashboard', dashboardRoutes)
 app.use('/api/plans', plansRoutes)
 app.use('/api/completions', completionsRoutes)
