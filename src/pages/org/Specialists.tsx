@@ -348,7 +348,7 @@ export default function OrgSpecialists() {
               </div>
 
               {/* Status footer */}
-              <div className="mt-5 pt-3 border-t border-line flex items-center justify-between gap-2 text-xs">
+              <div className="mt-5 pt-3 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs">
                 {sp.suspendedByPlatform ? (
                   <span className="inline-flex flex-col text-bad font-semibold">
                     {t('orgp.platform_suspended', 'Suspended by Rebound')}
