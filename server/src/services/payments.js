@@ -10,6 +10,7 @@
 // Nothing here talks to a real payment provider. It just keeps an honest ledger.
 
 import db from '../db/connection.js'
+import { uniqueReference } from '../utils/reference.js'
 
 export const PLATFORM_COMMISSION = 0.2
 export const PAYMENT_METHODS = ['card', 'fawry', 'vodafone_cash', 'instapay']
@@ -20,18 +21,19 @@ export function splitSession(priceEgp) {
   return { fee, net: priceEgp - fee }
 }
 
-function reference(prefix) {
-  return `${prefix}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`
-}
-
-/** Record the payment for one single session. Call inside the booking transaction. */
+/**
+ * Record the payment for one single session. Call inside the booking transaction.
+ * Returns { id, reference, amountEgp } so the receipt can show exactly what was charged.
+ */
 export function chargeSession({ clientId, specialistId, bookingId, amountEgp, method }) {
-  return db
+  const reference = uniqueReference('SES', 'payments')
+  const id = db
     .prepare(
       `INSERT INTO payments (client_id, specialist_id, kind, booking_id, amount_egp, method, reference)
        VALUES (?, ?, 'session', ?, ?, ?, ?)`
     )
-    .run(clientId, specialistId, bookingId, amountEgp, method, reference('SES')).lastInsertRowid
+    .run(clientId, specialistId, bookingId, amountEgp, method, reference).lastInsertRowid
+  return { id: Number(id), reference, amountEgp }
 }
 
 /** A package credit the client can still spend with this specialist, or undefined. */
@@ -45,7 +47,7 @@ export function findOpenPackagePurchase(clientId, specialistId, packageId) {
     .get(clientId, specialistId, packageId)
 }
 
-/** Buy a package (charges its full price once) and return the new purchase row. */
+/** Buy a package (charges its full price once) and return the new purchase row plus its payment. */
 export function buyPackage({ clientId, specialistId, pkg, method }) {
   const purchaseId = db
     .prepare(
@@ -53,11 +55,13 @@ export function buyPackage({ clientId, specialistId, pkg, method }) {
        VALUES (?, ?, ?, ?, ?)`
     )
     .run(clientId, specialistId, pkg.id, pkg.sessions_count, pkg.price_egp).lastInsertRowid
+  const reference = uniqueReference('PKG', 'payments')
   db.prepare(
     `INSERT INTO payments (client_id, specialist_id, kind, package_purchase_id, amount_egp, method, reference)
      VALUES (?, ?, 'package', ?, ?, ?, ?)`
-  ).run(clientId, specialistId, purchaseId, pkg.price_egp, method, reference('PKG'))
-  return db.prepare('SELECT * FROM package_purchases WHERE id = ?').get(purchaseId)
+  ).run(clientId, specialistId, purchaseId, pkg.price_egp, method, reference)
+  const purchase = db.prepare('SELECT * FROM package_purchases WHERE id = ?').get(purchaseId)
+  return { ...purchase, payment: { reference, amountEgp: pkg.price_egp } }
 }
 
 /** Each session of a package is worth an equal share of the package price. */
@@ -99,7 +103,8 @@ export function refundBooking(bookingId) {
 /**
  * Cancel a booking, free its slot and refund it, all at once. Shared by the client,
  * the specialist, the admin and the suspension flow so the rules live in one place.
- * Returns false when the booking is not in a cancellable state.
+ * Returns false when the booking is not in a cancellable state, otherwise what was given
+ * back: { refunded, amountEgp, creditReturned }.
  */
 export function cancelBookingWithRefund(bookingId) {
   return db.transaction(() => {
@@ -109,7 +114,6 @@ export function cancelBookingWithRefund(bookingId) {
       "UPDATE bookings SET status = 'cancelled', cancelled_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?"
     ).run(bookingId)
     db.prepare('UPDATE availability_slots SET is_booked = 0 WHERE id = ?').run(booking.slot_id)
-    refundBooking(bookingId)
-    return true
+    return { creditReturned: false, ...refundBooking(bookingId) }
   })()
 }

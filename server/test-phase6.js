@@ -28,7 +28,7 @@ import assert from 'node:assert'
 import app from './src/app.js'
 import db from './src/db/connection.js'
 
-const PORT = 4005
+const PORT = Number(process.env.TEST_PORT) || 4005
 let server
 
 async function run() {

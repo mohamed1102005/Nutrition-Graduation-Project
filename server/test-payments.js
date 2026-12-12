@@ -11,7 +11,7 @@ import app from './src/app.js'
 import db from './src/db/connection.js'
 import { computeRevenue } from './src/analytics/metrics.js'
 
-const PORT = 4010
+const PORT = Number(process.env.TEST_PORT) || 4010
 const base = `http://localhost:${PORT}/api`
 let server
 const ok = (m) => console.log(`  ✓ ${m}`)

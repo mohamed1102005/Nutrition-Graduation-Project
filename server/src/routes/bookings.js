@@ -13,19 +13,11 @@ import db from '../db/connection.js'
 import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
 import { validate } from '../middleware/validate.js'
-import { toCamelCase } from '../utils/case.js'
+import { idempotent } from '../middleware/idempotency.js'
 import { notify } from '../services/notify.js'
-import { hasActiveSubscription } from '../services/subscriptions.js'
-import {
-  PAYMENT_METHODS,
-  splitSession,
-  chargeSession,
-  findOpenPackagePurchase,
-  buyPackage,
-  packageSessionPrice,
-  spendPackageCredit,
-  cancelBookingWithRefund,
-} from '../services/payments.js'
+import { PAYMENT_METHODS, cancelBookingWithRefund } from '../services/payments.js'
+import { CANCEL_WINDOW_HOURS, isChangeable } from '../services/pricing.js'
+import { BOOKING_SELECT, createBooking, formatBooking, getBookingView, normalizeSessionType } from '../services/booking.js'
 
 const router = Router()
 
@@ -34,277 +26,54 @@ const router = Router()
 const createBookingSchema = z.object({
   specialistId: z.coerce.number().int().positive('A valid specialist is required.'),
   slotId: z.coerce.number().int().positive('Slot ID is required.'),
-  sessionType: z.string().transform((v) => {
-    const s = String(v).toLowerCase()
-    return s.includes('chat') ? 'chat' : 'video'
-  }),
+  sessionType: z.string().transform(normalizeSessionType),
   packageId: z.coerce.number().int().positive().optional(),
   // How the client pays for this session (or the package it starts). Mock checkout:
   // the method is recorded, nothing is really charged. Defaults to card.
   paymentMethod: z.enum(PAYMENT_METHODS).optional().default('card'),
-  notes: z.string().optional(),
+  notes: z.string().max(500).optional(),
 })
 
 const rescheduleSchema = z.object({
   slotId: z.coerce.number().int().positive('Target slot ID is required.'),
 })
 
-// ── Helper to format booking response ───────────────────────────────────────
-
-function formatBooking(row) {
-  return {
-    id: row.id,
-    sessionType: row.session_type,
-    status: row.status,
-    priceEgp: row.price_egp,
-    paidWithPackageCredit: Boolean(row.package_purchase_id),
-    notes: row.notes || '',
-    cancelledAt: row.cancelled_at,
-    createdAt: row.created_at,
-    slot: {
-      id: row.slot_id,
-      startsAt: row.starts_at,
-      endsAt: row.ends_at,
-    },
-    specialist: {
-      id: row.specialist_id,
-      name: row.specialist_name,
-      type: row.specialist_type,
-      photoUrl: row.specialist_photo_url,
-      rateEgp: row.specialist_rate_egp,
-      credentials: row.specialist_credentials,
-    },
-    package: row.package_id
-      ? {
-          id: row.package_id,
-          name: row.package_name,
-          sessionsCount: row.package_sessions_count,
-        }
-      : null,
-  }
-}
-
 // ── Routes ──────────────────────────────────────────────────────────────────
 
 /**
  * POST /api/bookings
- * Client books an appointment with an approved specialist.
- * Handled in an atomic transaction:
- * - Slot must be open and in the future.
- * - Slot is set to is_booked = 1.
- * - Price computed server-side.
- * - Adds to care_team.
+ * Client books an appointment with an approved specialist on their care team.
+ * The rules and the price live in services/booking.js; this is one atomic transaction:
+ * - Slot must be open and in the future, and is locked with an atomic UPDATE.
+ * - Price computed server-side (single session, package purchase or package credit).
  * - Returns 409 SLOT_TAKEN on conflict.
+ * Send an Idempotency-Key header and a retry or double click returns the first answer.
+ * The response has the booking and a `receipt` with exactly what was charged.
  */
-router.post('/', requireAuth, requireRole('client'), validate(createBookingSchema), (req, res) => {
-  const clientId = req.user.id
-  const { specialistId, slotId, sessionType, packageId, notes, paymentMethod } = req.body
-
-  const resolvedSpecialistId = specialistId
-
+router.post('/', requireAuth, requireRole('client'), validate(createBookingSchema), idempotent('bookings.create'), (req, res) => {
+  let booked
   try {
-    const bookTransaction = db.transaction(() => {
-      // 1. Fetch and validate slot
-      const slot = db.prepare('SELECT * FROM availability_slots WHERE id = ?').get(slotId)
-      if (!slot) {
-        const err = new Error('Slot does not exist.')
-        err.status = 404
-        err.code = 'SLOT_NOT_FOUND'
-        throw err
-      }
-
-      if (slot.specialist_id !== resolvedSpecialistId) {
-        const err = new Error('Slot does not belong to the selected specialist.')
-        err.status = 400
-        err.code = 'INVALID_SLOT'
-        throw err
-      }
-
-      // Check slot is in the future
-      if (new Date(slot.starts_at).getTime() <= Date.now()) {
-        const err = new Error('Cannot book an appointment in the past.')
-        err.status = 400
-        err.code = 'PAST_SLOT'
-        throw err
-      }
-
-      // Check slot is not booked
-      if (slot.is_booked === 1) {
-        const err = new Error('This time slot is already booked.')
-        err.status = 409
-        err.code = 'SLOT_TAKEN'
-        throw err
-      }
-
-      // 2. Fetch and validate approved specialist
-      const clientUser = db.prepare('SELECT organization_id FROM users WHERE id = ?').get(clientId)
-
-      // Booking needs an active subscription (self-paid, or sponsored by the organization).
-      if (!hasActiveSubscription(clientId)) {
-        const err = new Error('You need an active subscription before booking a session.')
-        err.status = 402
-        err.code = 'SUBSCRIPTION_REQUIRED'
-        throw err
-      }
-
-      const specialist = db
-        .prepare(
-          `SELECT s.user_id, s.organization_id, s.rate_egp, s.approval_status
-           FROM specialists s JOIN users u ON u.id = s.user_id
-           WHERE s.user_id = ? AND s.approval_status = 'approved' AND u.status = 'active'`
-        )
-        .get(resolvedSpecialistId)
-      if (!specialist) {
-        const err = new Error('Specialist is not available for booking.')
-        err.status = 400
-        err.code = 'SPECIALIST_UNAVAILABLE'
-        throw err
-      }
-
-      // Visibility guard: org member can only book specialists of their own org;
-      // individual can only book platform specialists (organization_id IS NULL)
-      if (clientUser?.organization_id) {
-        if (specialist.organization_id !== clientUser.organization_id) {
-          const err = new Error('You may only book specialists belonging to your organization.')
-          err.status = 403
-          err.code = 'FORBIDDEN'
-          throw err
-        }
-
-      } else if (specialist.organization_id !== null && specialist.organization_id !== undefined) {
-        const err = new Error('Individual members may only book platform specialists.')
-        err.status = 403
-        err.code = 'FORBIDDEN'
-        throw err
-      }
-
-      // Nobody picks their own specialist: org admins assign for members, the platform assigns for
-      // individuals. Either way a client can only book someone on their active care team.
-      const activeAssignment = db
-        .prepare("SELECT 1 FROM care_team WHERE client_id = ? AND specialist_id = ? AND status = 'active'")
-        .get(clientId, resolvedSpecialistId)
-      if (!activeAssignment) {
-        const err = new Error('You can only book specialists on your care team.')
-        err.status = 403
-        err.code = 'NOT_ON_CARE_TEAM'
-        throw err
-      }
-
-      // 3. Compute price server-side. Organization members never pay per session:
-      // their organization covers them, and org specialists are not paid by the platform.
-      const isOrgBooking = Boolean(specialist.organization_id)
-      let priceEgp = 0
-      let packagePurchase = null
-
-      if (!isOrgBooking) {
-        if (packageId) {
-          const pkg = db
-            .prepare('SELECT id, sessions_count, price_egp FROM specialist_packages WHERE id = ? AND specialist_id = ?')
-            .get(packageId, resolvedSpecialistId)
-          if (!pkg) {
-            const err = new Error('Selected package does not belong to this specialist.')
-            err.status = 400
-            err.code = 'INVALID_PACKAGE'
-            throw err
-          }
-          // Spend a credit from a package the client already paid for, or buy the package now.
-          packagePurchase = findOpenPackagePurchase(clientId, resolvedSpecialistId, packageId)
-          if (!packagePurchase) {
-            packagePurchase = buyPackage({ clientId, specialistId: resolvedSpecialistId, pkg, method: paymentMethod })
-          }
-          priceEgp = packageSessionPrice(pkg)
-        } else {
-          priceEgp = specialist.rate_egp
-          // Chat sessions are 40% cheaper
-          if (sessionType === 'chat') priceEgp = Math.round(specialist.rate_egp * 0.6)
-        }
-      }
-
-      // 4. Atomic slot lock
-      const updateSlot = db.prepare('UPDATE availability_slots SET is_booked = 1 WHERE id = ? AND is_booked = 0').run(slotId)
-      if (updateSlot.changes === 0) {
-        const err = new Error('This time slot is already booked.')
-        err.status = 409
-        err.code = 'SLOT_TAKEN'
-        throw err
-      }
-
-      // 5. Insert booking with the money split snapshotted, then record the payment.
-      const { fee, net } = splitSession(priceEgp)
-      const insertBooking = db.prepare(
-        `INSERT INTO bookings
-           (client_id, specialist_id, slot_id, package_id, package_purchase_id, session_type,
-            price_egp, platform_fee_egp, specialist_net_egp, status, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
-      ).run(
-        clientId,
-        resolvedSpecialistId,
-        slotId,
-        packageId || null,
-        packagePurchase?.id ?? null,
-        sessionType,
-        priceEgp,
-        isOrgBooking ? 0 : fee,
-        isOrgBooking ? 0 : net,
-        notes || null
-      )
-
-      const newBookingId = Number(insertBooking.lastInsertRowid)
-
-      if (packagePurchase) {
-        spendPackageCredit(packagePurchase.id)
-      } else if (priceEgp > 0) {
-        chargeSession({
-          clientId,
-          specialistId: resolvedSpecialistId,
-          bookingId: newBookingId,
-          amountEgp: priceEgp,
-          method: paymentMethod,
-        })
-      }
-
-      return newBookingId
-    })
-
-    const bookingId = bookTransaction()
-    notify(resolvedSpecialistId, 'booking_created', 'New booking', `${req.user.name} booked a session with you.`, '/app/schedule')
-
-    // Fetch full booking record
-    const row = db
-      .prepare(
-        `SELECT 
-          b.*,
-          s.starts_at,
-          s.ends_at,
-          u.name AS specialist_name,
-          sp.type AS specialist_type,
-          sp.photo_url AS specialist_photo_url,
-          sp.rate_egp AS specialist_rate_egp,
-          sp.credentials AS specialist_credentials,
-          pkg.name AS package_name,
-          pkg.sessions_count AS package_sessions_count
-        FROM bookings b
-        JOIN availability_slots s ON s.id = b.slot_id
-        JOIN users u ON u.id = b.specialist_id
-        JOIN specialists sp ON sp.user_id = b.specialist_id
-        LEFT JOIN specialist_packages pkg ON pkg.id = b.package_id
-        WHERE b.id = ?`
-      )
-      .get(bookingId)
-
-    res.status(201).json({
-      data: {
-        booking: formatBooking(row),
-      },
-    })
+    booked = createBooking(req.user.id, req.body)
   } catch (err) {
-    if (err.message?.includes('UNIQUE') || err.code === 'SLOT_TAKEN') {
-      return res.status(409).json({
-        error: { code: 'SLOT_TAKEN', message: 'This time slot is already booked.' },
-      })
+    // The partial unique index on bookings.slot_id is the last line of defence against a double booking.
+    if (String(err.message).includes('bookings.slot_id')) {
+      return res.status(409).json({ error: { code: 'SLOT_TAKEN', message: 'This time slot is already booked.' } })
     }
     throw err
   }
+
+  notify(booked.specialistId, 'booking_created', 'New booking', `${req.user.name} booked a session with you.`, '/app/schedule')
+
+  res.status(201).json({
+    data: {
+      booking: getBookingView(booked.bookingId),
+      receipt: {
+        method: req.body.paymentMethod,
+        lines: booked.charges,
+        totalEgp: booked.charges.reduce((sum, c) => sum + c.amountEgp, 0),
+      },
+    },
+  })
 })
 
 /**
@@ -316,25 +85,7 @@ router.get('/', requireAuth, requireRole('client'), (req, res) => {
   const clientId = req.user.id
   const { tab } = req.query
 
-  let query = `
-    SELECT 
-      b.*,
-      s.starts_at,
-      s.ends_at,
-      u.name AS specialist_name,
-      sp.type AS specialist_type,
-      sp.photo_url AS specialist_photo_url,
-      sp.rate_egp AS specialist_rate_egp,
-      sp.credentials AS specialist_credentials,
-      pkg.name AS package_name,
-      pkg.sessions_count AS package_sessions_count
-    FROM bookings b
-    JOIN availability_slots s ON s.id = b.slot_id
-    JOIN users u ON u.id = b.specialist_id
-    JOIN specialists sp ON sp.user_id = b.specialist_id
-    LEFT JOIN specialist_packages pkg ON pkg.id = b.package_id
-    WHERE b.client_id = ?
-  `
+  let query = `${BOOKING_SELECT} WHERE b.client_id = ?`
   const params = [clientId]
 
   if (tab === 'upcoming' || tab === 'up') {
@@ -353,6 +104,7 @@ router.get('/', requireAuth, requireRole('client'), (req, res) => {
   res.json({
     data: {
       bookings,
+      policy: { cancelWindowHours: CANCEL_WINDOW_HOURS },
     },
   })
 })
@@ -393,27 +145,28 @@ router.patch('/:id/cancel', requireAuth, requireRole('client'), (req, res) => {
     })
   }
 
-  // 12-hour rule check
-  const startsAtMs = new Date(booking.starts_at).getTime()
-  const nowMs = Date.now()
-  const hoursUntil = (startsAtMs - nowMs) / (1000 * 60 * 60)
-
-  if (hoursUntil < 12) {
+  // 12-hour rule check (the same rule decides `canCancel` on every booking the list returns)
+  if (!isChangeable(booking.starts_at)) {
     return res.status(409).json({
       error: {
         code: 'TOO_LATE_TO_CANCEL',
-        message: 'Sessions cannot be cancelled less than 12 hours before the start time.',
+        message: `Sessions cannot be cancelled less than ${CANCEL_WINDOW_HOURS} hours before the start time.`,
       },
     })
   }
 
   // Cancel booking, free the slot and refund the payment (or hand the package credit back).
-  cancelBookingWithRefund(bookingId)
+  // The status check inside the transaction settles a double click: the second call finds it cancelled.
+  const outcome = cancelBookingWithRefund(bookingId)
+  if (!outcome) {
+    return res.status(409).json({ error: { code: 'INVALID_STATUS', message: 'This booking is no longer confirmed.' } })
+  }
   notify(booking.specialist_id, 'booking_cancelled', 'Booking cancelled', `${req.user.name} cancelled their session.`, '/app/schedule')
 
   res.json({
     data: {
       success: true,
+      refund: { refunded: outcome.refunded, amountEgp: outcome.amountEgp, creditReturned: Boolean(outcome.creditReturned) },
       booking: {
         id: bookingId,
         status: 'cancelled',
@@ -490,14 +243,12 @@ router.patch('/:id/reschedule', requireAuth, requireRole('client'), validate(res
     })
   }
 
-  // Check 12-hour rule on current booking
-  const startsAtMs = new Date(booking.starts_at).getTime()
-  const hoursUntil = (startsAtMs - Date.now()) / (1000 * 60 * 60)
-  if (hoursUntil < 12) {
+  // Same 12-hour rule as cancelling
+  if (!isChangeable(booking.starts_at)) {
     return res.status(409).json({
       error: {
-        code: 'TOO_LATE_TO_CANCEL',
-        message: 'Sessions cannot be rescheduled less than 12 hours before start time.',
+        code: 'TOO_LATE_TO_RESCHEDULE',
+        message: `Sessions cannot be rescheduled less than ${CANCEL_WINDOW_HOURS} hours before start time.`,
       },
     })
   }

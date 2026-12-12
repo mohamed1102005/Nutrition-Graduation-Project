@@ -8,7 +8,7 @@ import app from './src/app.js'
 import db from './src/db/connection.js'
 import { cairoDate, addDays, mondayOf, daysBetween, isoWeekday } from './src/utils/time.js'
 
-const PORT = 4008
+const PORT = Number(process.env.TEST_PORT) || 4008
 const base = `http://localhost:${PORT}/api`
 let server
 let passed = 0

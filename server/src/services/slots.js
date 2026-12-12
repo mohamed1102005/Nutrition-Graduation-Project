@@ -1,12 +1,45 @@
 // slots.js — default bookable slots for specialists that do not manage their own calendar
 // (organization specialists, specialists created by an admin).
 //
-// Four 30-minute slots a weekday (three on some days), Friday off, in Cairo time.
+// Four 30-minute slots a weekday (three on some days), Friday off. The times are Cairo clock times
+// (10:00, 12:30 ...) whatever time zone the server runs in, stored as UTC like every other slot.
 // Safe to run again and again: existing slots are never duplicated or changed.
 
 import db from '../db/connection.js'
+import { addDays, cairoToday } from '../utils/time.js'
 
+const TZ = 'Africa/Cairo'
 const SLOT_TIMES = ['10:00', '12:30', '15:00', '17:30']
+const SLOT_MINUTES = 30
+
+const wallClock = new Intl.DateTimeFormat('en-US', {
+  timeZone: TZ,
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+})
+
+/** Cairo's offset from UTC (in ms) at a given instant. Follows Egypt's summer time. */
+function cairoOffsetMs(instantMs) {
+  const p = Object.fromEntries(wallClock.formatToParts(new Date(instantMs)).map((x) => [x.type, Number(x.value)]))
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(instantMs / 1000) * 1000
+}
+
+/** The UTC instant at which the clocks in Cairo read `date` ('YYYY-MM-DD') `time` ('HH:MM'). */
+function cairoWallTimeToUtc(date, time) {
+  const [y, m, d] = date.split('-').map(Number)
+  const [h, min] = time.split(':').map(Number)
+  const wall = Date.UTC(y, m - 1, d, h, min)
+  let utc = wall - cairoOffsetMs(wall)
+  utc = wall - cairoOffsetMs(utc) // once more, in case the first guess was on the other side of a clock change
+  return new Date(utc)
+}
+
+const iso = (date) => date.toISOString().replace(/\.\d{3}Z$/, 'Z')
 
 /** Open default slots for the next `daysAhead` days. Returns how many new slots were added. */
 export function generateDefaultSlotsForSpecialist(specialistId, daysAhead = 14) {
@@ -15,27 +48,22 @@ export function generateDefaultSlotsForSpecialist(specialistId, daysAhead = 14) 
     VALUES (?, ?, ?, 0)
   `)
 
+  const today = cairoToday()
   let added = 0
   for (let offset = 0; offset < daysAhead; offset++) {
-    const d = new Date()
-    d.setDate(d.getDate() + offset)
-    const dow = d.getDay() // 0=Sun, 5=Fri, 6=Sat
+    const day = addDays(today, offset)
+    // Day of the week in Cairo, which is what the specialist's clock shows (0=Sun, 5=Fri, 6=Sat).
+    const dow = new Date(`${day}T12:00:00Z`).getUTCDay()
 
     // Friday is the day off in Egypt
     if (dow === 5) continue
 
     const count = (specialistId + offset) % 3 === 0 ? 3 : 4
     for (let i = 0; i < count; i++) {
-      const [h, m] = SLOT_TIMES[i].split(':').map(Number)
-      const start = new Date(d)
-      start.setHours(h, m, 0, 0)
+      const start = cairoWallTimeToUtc(day, SLOT_TIMES[i])
       if (start.getTime() <= Date.now()) continue
-      const end = new Date(start)
-      end.setMinutes(end.getMinutes() + 30)
-
-      const startIso = start.toISOString().replace(/\.\d{3}Z$/, 'Z')
-      const endIso = end.toISOString().replace(/\.\d{3}Z$/, 'Z')
-      added += insert.run(specialistId, startIso, endIso).changes
+      const end = new Date(start.getTime() + SLOT_MINUTES * 60000)
+      added += insert.run(specialistId, iso(start), iso(end)).changes
     }
   }
   return added

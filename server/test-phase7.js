@@ -8,7 +8,7 @@ import app from './src/app.js'
 import db from './src/db/connection.js'
 
 process.env.EXPOSE_RESET_TOKEN = 'true'
-const PORT = 4007
+const PORT = Number(process.env.TEST_PORT) || 4007
 const base = `http://localhost:${PORT}/api`
 let server
 let passed = 0

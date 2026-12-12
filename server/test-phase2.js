@@ -24,7 +24,7 @@
 import assert from 'node:assert'
 import app from './src/app.js'
 
-const PORT = 4001
+const PORT = Number(process.env.TEST_PORT) || 4001
 let server
 
 async function run() {

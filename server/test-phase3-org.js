@@ -19,7 +19,7 @@ import db from './src/db/connection.js'
 import { requireAuth } from './src/middleware/auth.js'
 import { requireOrgAdmin } from './src/middleware/requireOrgAdmin.js'
 
-const PORT = 4025
+const PORT = Number(process.env.TEST_PORT) || 4025
 let server
 
 async function run() {
