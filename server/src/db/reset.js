@@ -4,15 +4,16 @@
 
 import { existsSync, unlinkSync, mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { join, dirname } from 'node:path'
+import { join, dirname, resolve } from 'node:path'
 import { execSync } from 'node:child_process'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DATA_DIR = join(__dirname, '../../data')
-const DB_PATH = join(DATA_DIR, 'rebound.db')
+// DB_PATH (same variable the server reads) lets a session reset its own database file.
+const DB_PATH = process.env.DB_PATH ? resolve(process.env.DB_PATH) : join(DATA_DIR, 'rebound.db')
 
 // Make sure the data/ folder exists before we try to create the file inside it.
-mkdirSync(DATA_DIR, { recursive: true })
+mkdirSync(dirname(DB_PATH), { recursive: true })
 
 if (existsSync(DB_PATH)) {
   try {

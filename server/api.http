@@ -201,14 +201,18 @@ GET {{baseUrl}}/api/specialists/5/slots
 # @name createBooking
 POST {{baseUrl}}/api/bookings
 Authorization: Bearer {{loginSara.response.body.data.token}}
+Idempotency-Key: demo-booking-0001
 Content-Type: application/json
 
 {
   "specialistId": 5,
   "slotId": {{getMonaSlots.response.body.data.slots[0].id}},
   "sessionType": "video",
+  "paymentMethod": "card",
   "notes": "Follow-up on right knee meniscus"
 }
+# The response has the booking (with canCancel / canReschedule) and a receipt of what was charged.
+# Sending the same request with the same Idempotency-Key returns the same answer and books nothing twice.
 
 ### 25. Simultaneous booking attempt on same slot — MUST RETURN 409 SLOT_TAKEN
 POST {{baseUrl}}/api/bookings
@@ -238,7 +242,7 @@ Content-Type: application/json
   "slotId": {{getMonaSlots.response.body.data.slots[1].id}}
 }
 
-### 29. Cancel the booking (frees the slot)
+### 29. Cancel the booking (frees the slot). The response says what was refunded: refund { refunded, amountEgp, creditReturned }
 PATCH {{baseUrl}}/api/bookings/{{createBooking.response.body.data.booking.id}}/cancel
 Authorization: Bearer {{loginSara.response.body.data.token}}
 
@@ -351,6 +355,32 @@ Content-Type: application/json
 # Content-Type: application/json
 #
 # { "planName": "Plus", "method": "card", "choices": { "move": 4 } }
+
+### 40d. Prices, payment methods, the chat discount and the cancel window (the app shows these, never hard-codes them)
+GET {{baseUrl}}/api/checkout/plans
+Authorization: Bearer {{loginSara.response.body.data.token}}
+
+### 40e. Quote: what would this client pay right now? (nothing is written)
+# POST {{baseUrl}}/api/checkout/quote
+# Authorization: Bearer {{loginSara.response.body.data.token}}
+# Content-Type: application/json
+#
+# { "planName": "Plus", "booking": { "specialistId": 4, "sessionType": "chat" } }
+
+### 40f. Buy a membership AND book the first session in one transaction.
+###      Any failure (SLOT_TAKEN, PAST_SLOT, BOOKING_SPECIALIST_NOT_CHOSEN ...) rolls everything back.
+###      The Idempotency-Key makes a double click or a retry return the first answer.
+# POST {{baseUrl}}/api/checkout
+# Authorization: Bearer {{registerClient.response.body.data.token}}
+# Idempotency-Key: demo-checkout-0001
+# Content-Type: application/json
+#
+# {
+#   "planName": "Plus",
+#   "method": "instapay",
+#   "choices": {},
+#   "booking": { "specialistId": 4, "slotId": 123, "sessionType": "video" }
+# }
 
 ### 41. GET client current active subscription
 GET {{baseUrl}}/api/checkout/current

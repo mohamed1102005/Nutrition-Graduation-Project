@@ -175,6 +175,72 @@ export interface CareTeamOptions {
   defaultChoices: Partial<Record<CareField, number>>
 }
 
+export type PaymentMethodId = 'card' | 'fawry' | 'vodafone_cash' | 'instapay'
+export type PlanName = 'Starter' | 'Plus' | 'Full Team'
+
+/** Prices and policy numbers. The server owns them (GET /checkout/plans); the app only displays them. */
+export interface CheckoutConfig {
+  currency: 'EGP'
+  plans: Array<{ name: PlanName; priceEgp: number; specialists: number; fields: CareField[]; pickOne: boolean }>
+  paymentMethods: PaymentMethodId[]
+  membershipDays: number
+  /** A chat check-in costs this share of a video session (single sessions only). */
+  chatSessionFactor: number
+  /** Free cancellation and rescheduling end this many hours before a session. */
+  cancelWindowHours: number
+}
+
+export type SessionChargeKind = 'sponsored' | 'credit' | 'package' | 'session'
+
+export interface CheckoutQuote {
+  currency: 'EGP'
+  sponsored: boolean
+  hasMembership: boolean
+  membership: { planName: PlanName; priceEgp: number } | null
+  session: {
+    kind: SessionChargeKind
+    priceEgp: number
+    chargeEgp: number
+    packageName: string | null
+    packageSessions: number | null
+    creditsLeft: number | null
+  } | null
+  totalEgp: number
+}
+
+/** What the server actually charged, line by line. */
+export interface Receipt {
+  method: PaymentMethodId
+  lines: Array<{ kind: 'membership' | 'package' | 'session' | 'credit' | 'sponsored'; amountEgp: number; reference: string | null }>
+  totalEgp: number
+}
+
+export interface BookingRequest {
+  specialistId: number
+  slotId: number
+  sessionType: 'video' | 'chat'
+  packageId?: number
+  notes?: string
+}
+
+/** A booking as GET /bookings returns it. */
+export interface BookingView {
+  id: number
+  sessionType: 'video' | 'chat'
+  status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'no_show'
+  priceEgp: number
+  paidWithPackageCredit: boolean
+  reference: string
+  notes: string
+  /** Decided by the server (the 12-hour rule), so the app never repeats it. */
+  canCancel: boolean
+  canReschedule: boolean
+  changeDeadline: string | null
+  slot: { id: number; startsAt: string; endsAt: string }
+  specialist: { id: number; name: string; type: string; photoUrl: string | null; rateEgp: number; credentials: string }
+  package: { id: number; name: string; sessionsCount: number } | null
+}
+
 export interface OrgInvoice {
   id: number
   periodStart: string
@@ -456,17 +522,16 @@ export const api = {
   },
 
   // --- Bookings ---
-  async createBooking(body: {
-    specialistId: number
-    slotId: number
-    packageId?: number
-    sessionType: string
-    paymentMethod?: 'card' | 'fawry' | 'vodafone_cash' | 'instapay'
-    notes?: string
-  }) {
-    return apiFetch<{ booking: any }>('/bookings', {
+  // `idempotencyKey`: keep the same key while the user retries; a double click or a retry then
+  // returns the first answer instead of booking (and charging) twice.
+  async createBooking(
+    body: BookingRequest & { paymentMethod?: PaymentMethodId },
+    idempotencyKey?: string,
+  ) {
+    return apiFetch<{ booking: BookingView; receipt: Receipt }>('/bookings', {
       method: 'POST',
       body: JSON.stringify(body),
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
     })
   },
 
@@ -479,11 +544,14 @@ export const api = {
 
   async getBookings(tab?: 'upcoming' | 'past' | 'up') {
     const query = tab ? `?tab=${tab}` : ''
-    return apiFetch<{ bookings: any[] }>(`/bookings${query}`)
+    return apiFetch<{ bookings: BookingView[]; policy: { cancelWindowHours: number } }>(`/bookings${query}`)
   },
 
   async cancelBooking(id: number | string) {
-    return apiFetch<{ booking: any }>(`/bookings/${id}/cancel`, {
+    return apiFetch<{
+      booking: { id: number; status: 'cancelled'; slotId: number }
+      refund: { refunded: boolean; amountEgp: number; creditReturned: boolean }
+    }>(`/bookings/${id}/cancel`, {
       method: 'PATCH',
     })
   },
@@ -560,19 +628,41 @@ export const api = {
   },
 
   // --- Checkout ---
+  // Prices, payment methods, the chat discount and the cancellation window.
+  async getCheckoutConfig() {
+    return apiFetch<CheckoutConfig>('/checkout/plans')
+  },
+
+  // What this client would pay right now (membership and/or one session). Nothing is written.
+  async quoteCheckout(body: { planName?: PlanName; booking?: Pick<BookingRequest, 'specialistId' | 'sessionType' | 'packageId'> }) {
+    return apiFetch<CheckoutQuote>('/checkout/quote', { method: 'POST', body: JSON.stringify(body) })
+  },
+
+  // Buy a membership. With `booking` the first session is booked in the same transaction: if it
+  // cannot be booked, nothing is bought.
   // choices: the specialists the client picked, { move: 12, eat: 15 }. Fields left out get the platform's suggestion.
   async checkout(
-    planName: 'Starter' | 'Plus' | 'Full Team',
-    method: 'card' | 'fawry' | 'vodafone_cash' | 'instapay',
-    choices: Partial<Record<CareField, number>> = {},
+    body: {
+      planName: PlanName
+      method: PaymentMethodId
+      choices?: Partial<Record<CareField, number>>
+      booking?: BookingRequest
+    },
+    idempotencyKey?: string,
   ) {
-    return apiFetch<{ subscription: any; careTeam?: { specialists: any[]; unfilled: string[] } }>('/checkout', {
+    return apiFetch<{
+      subscription: any
+      careTeam: { specialists: any[]; unfilled: string[] }
+      booking: BookingView | null
+      receipt: Receipt
+    }>('/checkout', {
       method: 'POST',
-      body: JSON.stringify({ planName, method, choices }),
+      body: JSON.stringify({ ...body, choices: body.choices ?? {} }),
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
     })
   },
 
-  async getCareTeamOptions(plan: 'Starter' | 'Plus' | 'Full Team') {
+  async getCareTeamOptions(plan: PlanName) {
     return apiFetch<CareTeamOptions>(`/my/care-team/options?plan=${encodeURIComponent(plan)}`)
   },
 

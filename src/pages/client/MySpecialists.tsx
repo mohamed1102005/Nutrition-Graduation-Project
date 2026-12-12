@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { Building2, CalendarDays, AlertCircle, ShieldAlert } from 'lucide-react'
+import { Building2, CalendarDays, AlertCircle, ShieldAlert, ListChecks } from 'lucide-react'
 import { Avatar, Btn, Card, EmptyState, PageHead, Tag } from '../../ui'
 import { api, getStoredUser } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
@@ -50,7 +50,8 @@ export default function MySpecialists() {
         setHasMembership(res.hasMembership !== false)
       })
       .catch((err: any) => {
-        setError(err?.message || 'Could not load your care team specialists.')
+        console.error('Failed to load care team:', err)
+        setError(t('my_specialists.load_error', 'We could not load your care team. Check your connection and try again.'))
       })
       .finally(() => setLoading(false))
   }
@@ -93,11 +94,25 @@ export default function MySpecialists() {
               text={t('my_specialists.empty_org', 'Your organization assigns your specialists. They will appear here as soon as they are assigned.')}
             />
           ) : !hasMembership ? (
-            <EmptyState
-              title={t('my_specialists.need_plan_title', 'Choose a plan to meet your care team')}
-              text={t('my_specialists.need_plan_sub', 'Once you have a plan, we match you with specialists in Move, Eat and Recover.')}
-              action={<Btn to="/app/bookings/checkout">{t('account.choose_plan', 'Choose a plan')}</Btn>}
-            />
+            <div className="max-w-xl mx-auto py-4">
+              <EmptyState
+                title={t('my_specialists.need_plan_title', 'Choose a plan to meet your care team')}
+                text={t('my_specialists.need_plan_sub', 'Once you have a plan, we match you with specialists in Move, Eat and Recover.')}
+                action={<Btn to="/app/bookings/checkout">{t('account.choose_plan', 'Choose a plan')}</Btn>}
+              />
+              <ol className="mt-6 space-y-3 text-[15px]" aria-label={t('my_specialists.steps_title', 'How it works')}>
+                {[
+                  t('my_specialists.step1', 'Choose a plan. It decides how many specialists are on your team.'),
+                  t('my_specialists.step2', 'We suggest a specialist for each field. Keep them or pick someone else.'),
+                  t('my_specialists.step3', 'Book your first session with any of them.'),
+                ].map((text, i) => (
+                  <li key={i} className="flex gap-3 items-start">
+                    <span className="size-7 shrink-0 rounded-full bg-ink text-white grid place-items-center text-[13px] font-bold num">{i + 1}</span>
+                    <span className="pt-0.5">{text}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
           ) : (
             <EmptyState
               title={t('my_specialists.matching_title', 'We are matching your care team')}
@@ -106,6 +121,16 @@ export default function MySpecialists() {
           )}
         </Card>
       ) : (
+        <>
+        {!hasMembership && !isOrgMember && (
+          <Card className="p-5 mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-sand/40">
+            <p className="flex items-start gap-2 text-[15px] font-semibold">
+              <ListChecks size={18} className="mt-0.5 shrink-0" aria-hidden />
+              {t('my_specialists.renew_note', 'Your membership has ended. Renew to book sessions. You can keep these specialists or choose others.')}
+            </p>
+            <Btn to="/app/bookings/checkout" className="whitespace-nowrap">{t('my_specialists.renew', 'Renew membership')}</Btn>
+          </Card>
+        )}
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {specialists.map((sp) => {
             const svc = fieldToSvc(sp.field || sp.type)
@@ -118,7 +143,7 @@ export default function MySpecialists() {
                       <div>
                         <h3 className="font-bold text-[18px] text-ink">{sp.name}</h3>
                         <div className="flex flex-wrap items-center gap-2 mt-1">
-                          <Tag svc={svc}>{sp.field || sp.type}</Tag>
+                          <Tag svc={svc}>{t(`checkout.field_${fieldToSvc(sp.field || sp.type)}`, sp.field || sp.type)}</Tag>
                           {sp.orgName && (
                             <span className="inline-flex items-center gap-1 text-[11px] font-bold bg-sand px-2 py-0.5 rounded-full text-ink border border-line">
                               <Building2 size={11} className="text-move" /> {sp.orgName}
@@ -163,6 +188,7 @@ export default function MySpecialists() {
             )
           })}
         </div>
+        </>
       )}
 
       <SupportModal

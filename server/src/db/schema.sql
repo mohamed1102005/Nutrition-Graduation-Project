@@ -114,6 +114,14 @@ CREATE TABLE availability_slots (
   UNIQUE (specialist_id, starts_at)
 );
 
+-- Times a specialist removed from their calendar. Deleting a slot leaves no row behind, so without
+-- this the daily top-up would reopen it. Default slots are never created for a blocked time.
+CREATE TABLE blocked_slots (
+  specialist_id INTEGER NOT NULL REFERENCES specialists(user_id) ON DELETE CASCADE,
+  starts_at     TEXT    NOT NULL,
+  PRIMARY KEY (specialist_id, starts_at)
+);
+
 -- Which specialists work with which client (assignments linking a member to a specialist)
 CREATE TABLE care_team (
   client_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -259,6 +267,20 @@ CREATE TABLE subscriptions (
   reference  TEXT NOT NULL,                  -- fake reference like 'DEMO-8F2K41' or 'ORG-APEX2026-...'
   expires_at TEXT,                           -- paid memberships last 30 days; NULL = no expiry (sponsored)
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+-- A POST that moves money or books (checkout, booking) carries an Idempotency-Key. The first
+-- successful answer is stored here, so a double click or a retry after a timeout gets the same
+-- answer back instead of paying or booking twice.
+CREATE TABLE idempotency_keys (
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  key          TEXT    NOT NULL,
+  endpoint     TEXT    NOT NULL,
+  request_hash TEXT    NOT NULL,
+  status_code  INTEGER NOT NULL,
+  response     TEXT    NOT NULL,
+  created_at   TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  PRIMARY KEY (user_id, key)
 );
 
 -- Session payments. One row per paid session or per bought package (mock checkout:
@@ -418,6 +440,8 @@ CREATE INDEX idx_care_team_created_at     ON care_team (created_at, status);
 CREATE INDEX idx_subscriptions_created_at ON subscriptions (created_at, source, status);
 CREATE INDEX idx_tickets_resolved_at      ON support_tickets (resolved_at, created_at);
 CREATE INDEX idx_payments_client          ON payments (client_id, status);
+CREATE UNIQUE INDEX idx_payments_reference ON payments (reference);
+CREATE UNIQUE INDEX idx_subscriptions_reference ON subscriptions (reference);
 CREATE INDEX idx_payments_booking         ON payments (booking_id);
 CREATE INDEX idx_payments_created_at      ON payments (created_at, status);
 CREATE INDEX idx_package_purchases_client ON package_purchases (client_id, specialist_id, package_id);

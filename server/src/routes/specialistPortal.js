@@ -18,6 +18,7 @@ import { notify } from '../services/notify.js'
 import { cairoToday, addDays, daysBetween } from '../utils/time.js'
 import { toCamelCase } from '../utils/case.js'
 import { PLATFORM_COMMISSION, cancelBookingWithRefund } from '../services/payments.js'
+import { recordBlockedSlot, clearBlockedSlot } from '../services/slots.js'
 import { getSpecialistEarnings, listSpecialistSessions, weeklyNetSeries } from '../services/earnings.js'
 import { markEarned } from '../services/bookingLifecycle.js'
 
@@ -744,6 +745,7 @@ router.post('/schedule/slots', validate(createSlotSchema), (req, res) => {
   db.prepare(
     'INSERT OR IGNORE INTO availability_slots (specialist_id, starts_at, ends_at, is_booked) VALUES (?, ?, ?, 0)'
   ).run(req.user.id, startsAt, endsAt)
+  clearBlockedSlot(req.user.id, startsAt)
 
   const slot = db
     .prepare('SELECT * FROM availability_slots WHERE specialist_id = ? AND starts_at = ?')
@@ -774,6 +776,9 @@ router.delete('/schedule/slots/:id', (req, res) => {
       error: { code: 'SLOT_BOOKED', message: 'This slot has a booking. Cancel the booking first.' },
     })
   }
+
+  // Remember the block, or the daily top-up of default slots would open this time again.
+  recordBlockedSlot(req.user.id, slot.starts_at)
 
   res.json({ data: { success: true, id: slot.id } })
 })

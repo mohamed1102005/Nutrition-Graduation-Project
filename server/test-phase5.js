@@ -15,7 +15,7 @@ import app from './src/app.js'
 import db from './src/db/connection.js'
 import { MIN_DAILY_CALORIES, AI_DISCLAIMER } from './src/services/planFallback.js'
 
-const PORT = 4004
+const PORT = Number(process.env.TEST_PORT) || 4004
 let server
 
 async function run() {

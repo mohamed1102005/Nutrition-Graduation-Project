@@ -3,7 +3,7 @@ import assert from 'node:assert'
 import http from 'node:http'
 import app from './src/app.js'
 
-const PORT = 4016
+const PORT = Number(process.env.TEST_PORT) || 4016
 const baseUrl = `http://localhost:${PORT}/api`
 
 async function run() {
