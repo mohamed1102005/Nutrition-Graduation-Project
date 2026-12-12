@@ -517,3 +517,47 @@ Content-Type: application/json
 
 
 
+
+
+# ───────────────────────── Account security (WP-A) ─────────────────────────
+
+### A1. Forgot password. The response NEVER contains a token unless EXPOSE_RESET_TOKEN=true and NODE_ENV is not "production".
+# Limited to 5 per address and 20 per IP per hour (429 TOO_MANY_ATTEMPTS).
+POST {{baseUrl}}/api/auth/forgot-password
+Content-Type: application/json
+
+{ "email": "sara@demo.com" }
+
+### A2. Reset password. 10 attempts per IP per 15 minutes. Ends every session signed in before it and clears must_change_password.
+POST {{baseUrl}}/api/auth/reset-password
+Content-Type: application/json
+
+{ "token": "<reset token>", "newPassword": "newpass1234" }
+
+### A3. Change password. Needs currentPassword (5 wrong guesses per 15 min, shared with the email change, then 429).
+# Must differ from the current one (400 SAME_PASSWORD). Returns a fresh `token`: every older token is rejected (401 TOKEN_REVOKED).
+PUT {{baseUrl}}/api/account/password
+Authorization: Bearer {{loginSara.response.body.data.token}}
+Content-Type: application/json
+
+{ "currentPassword": "demo1234", "newPassword": "newpass1234" }
+
+### A4. Change email. A new email needs currentPassword (400 PASSWORD_REQUIRED / WRONG_PASSWORD). A name change, or the same email, does not.
+PUT {{baseUrl}}/api/account
+Authorization: Bearer {{loginSara.response.body.data.token}}
+Content-Type: application/json
+
+{ "email": "sara.new@demo.com", "currentPassword": "demo1234" }
+
+### A5. Specialist profile. Send only the fields that changed. rateEgp is 1..100000 for platform specialists (0 is refused).
+# An org specialist may not change the rate (403 ORG_SPECIALIST_RATE); sending the unchanged rate is ignored.
+PUT {{baseUrl}}/api/account/specialist-profile
+Authorization: Bearer {{loginMona.response.body.data.token}}
+Content-Type: application/json
+
+{ "bio": "Updated bio." }
+
+# Login, /auth/register and /auth/me return `mustChangePassword`. While it is true every route except GET /api/auth/me
+# and PUT /api/account/password answers 403 PASSWORD_CHANGE_REQUIRED. National and syndicate IDs are masked (**********4567).
+# Registration: rateEgp 1..100000 (omit it to set it later), package priceEgp 1..100000, sessionsCount 1..52.
+# Booking a platform specialist whose rate is 0 fails with 409 SPECIALIST_RATE_NOT_SET (a 0-price package: PACKAGE_PRICE_NOT_SET).
