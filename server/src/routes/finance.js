@@ -482,7 +482,8 @@ router.get('/org-invoices', (_req, res) => {
   const invoices = db
     .prepare(
       `SELECT i.id, i.organization_id, o.name AS organization_name, i.period_start, i.period_end,
-              i.seats_billed, i.seat_price_egp, i.amount_egp, i.status, i.reference, i.issued_at, i.paid_at
+              i.seats_billed, i.seat_days, i.days_in_period, i.seat_price_egp, i.amount_egp, i.status, i.reference,
+              i.issued_at, i.paid_at, i.paid_reference
        FROM org_invoices i JOIN organizations o ON o.id = i.organization_id
        ORDER BY i.period_start DESC, o.name ASC`
     )
