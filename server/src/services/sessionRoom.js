@@ -4,6 +4,26 @@
 
 import db from '../db/connection.js'
 
+// A database created before the session room existed has neither table (there are no migrations).
+db.exec(`CREATE TABLE IF NOT EXISTS session_presence (
+  booking_id   INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  joined_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  left_at      TEXT,
+  PRIMARY KEY (booking_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS session_notes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  author_id  INTEGER NOT NULL REFERENCES users(id),
+  kind       TEXT NOT NULL DEFAULT 'note' CHECK (kind IN ('note', 'chat')),
+  body       TEXT NOT NULL,
+  note_id    INTEGER REFERENCES notes(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE INDEX IF NOT EXISTS idx_session_notes_booking ON session_notes (booking_id, id);`)
+
 // People can enter the room this long before the slot starts.
 export const JOIN_EARLY_MS = 10 * 60 * 1000
 // A heartbeat arrives every few seconds; no heartbeat for this long means they are gone.
