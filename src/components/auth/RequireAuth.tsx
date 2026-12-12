@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Navigate, useLocation } from 'react-router'
 import { WifiOff } from 'lucide-react'
 import { api, getToken, IS_DEMO_MODE, isTransientError, NETWORK_ERROR_EVENT, SESSION_EXPIRED_EVENT } from '../../api'
@@ -12,6 +12,9 @@ const cachedUser = () => {
   const token = getToken()
   return token && verified?.token === token ? verified.user : null
 }
+
+// Loaded only for the rare user who must replace a temporary password.
+const ForcedPasswordChange = lazy(() => import('../../pages/Auth').then((m) => ({ default: m.ForcedPasswordChange })))
 
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 10000]
 
@@ -146,6 +149,14 @@ export function RequireAuth({ children }: { children: ReactNode }) {
           )}
         </div>
       </div>
+    )
+  }
+  if (user.mustChangePassword) {
+    // A temporary password (set by someone else) must be replaced before anything else loads. The server enforces it too.
+    return (
+      <Suspense fallback={null}>
+        <ForcedPasswordChange onDone={() => accept({ ...user, mustChangePassword: false })} />
+      </Suspense>
     )
   }
   if (user.role === 'client' && user.onboardingCompleted === false && location.pathname.startsWith('/app')) {

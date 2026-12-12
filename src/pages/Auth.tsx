@@ -165,6 +165,74 @@ const FOCUS_SUGGESTIONS: Record<string, string[]> = {
   'Physical therapist': ['Sports Rehab', 'ACL & Knee Recovery', 'Spine & Lower Back Rehab', 'Shoulder & Rotator Cuff', 'Post-Surgery Rehab', 'Manual Therapy'],
 }
 
+/**
+ * Shown instead of the app while a user still has a temporary password (set by an organization admin or reset by
+ * someone else). Nothing else works for them until they choose their own: the server refuses every other request.
+ */
+export function ForcedPasswordChange({ onDone }: { onDone: () => void }) {
+  const nav = useNavigate()
+  const { t } = useLanguage()
+  const [current, setCurrent] = useState('')
+  const [next, setNext] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setError('')
+    if (!current) return setError(t('sec.force_current', 'Temporary password'))
+    if (next.length < 8) return setError(t('account.pw_short', 'New password must be at least 8 characters.'))
+    if (next !== confirm) return setError(t('sec.pw_mismatch', 'The two passwords do not match.'))
+    if (next === current) return setError(t('sec.same_pw', 'Choose a password different from the current one.'))
+    setLoading(true)
+    try {
+      await api.changePassword(current, next)
+      onDone()
+    } catch (err: any) {
+      const code = err?.code
+      setError(
+        code === 'WRONG_PASSWORD'
+          ? t('sec.wrong_pw', 'Your current password is incorrect.')
+          : code === 'TOO_MANY_ATTEMPTS'
+            ? t('sec.too_many', 'Too many attempts. Try again in a few minutes.')
+            : err?.message || t('account.error', 'Something went wrong. Please try again.')
+      )
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const signOut = () => {
+    api.logout()
+    nav('/login', { replace: true })
+  }
+
+  return (
+    <AuthLayout>
+      <h1 className="h-display text-[28px] sm:text-[32px]">{t('sec.force_title', 'Choose a new password')}</h1>
+      <p className="mt-3 text-ink-2">{t('sec.force_sub', 'Your password was set by someone else. Choose your own before you continue.')}</p>
+      <form onSubmit={submit} noValidate className="mt-8 space-y-5">
+        <Field label={t('sec.force_current', 'Temporary password')}>
+          {(p) => <PasswordInput {...p} autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />}
+        </Field>
+        <Field label={t('account.new_pw', 'New password')}>
+          {(p) => <PasswordInput {...p} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} />}
+        </Field>
+        <Field label={t('sec.force_confirm', 'Confirm new password')} error={error}>
+          {(p) => <PasswordInput {...p} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />}
+        </Field>
+        <Btn type="submit" className="w-full" disabled={loading}>{t('sec.force_submit', 'Save and continue')}</Btn>
+      </form>
+      <p className="mt-8">
+        <button type="button" onClick={signOut} className="font-bold text-ink underline underline-offset-4 cursor-pointer min-h-11">
+          {t('sec.sign_out', 'Sign out')}
+        </button>
+      </p>
+    </AuthLayout>
+  )
+}
+
 export function ForgotPassword() {
   const nav = useNavigate()
   const { t } = useLanguage()

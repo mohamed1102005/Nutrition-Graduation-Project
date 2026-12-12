@@ -814,7 +814,8 @@ export const api = {
     return apiFetch<{ user: any; specialist: any | null }>('/account')
   },
 
-  async updateAccount(body: { name?: string; email?: string }) {
+  // A new email needs the current password (`currentPassword`); a name change does not.
+  async updateAccount(body: { name?: string; email?: string; currentPassword?: string }) {
     const data = await apiFetch<{ user: any }>('/account', { method: 'PUT', body: JSON.stringify(body) })
     const stored = getStoredUser()
     if (stored) setStoredUser({ ...stored, name: data.user.name, email: data.user.email })
@@ -822,10 +823,15 @@ export const api = {
   },
 
   async changePassword(currentPassword: string, newPassword: string) {
-    return apiFetch<{ success: boolean }>('/account/password', {
+    const data = await apiFetch<{ success: boolean; token: string; mustChangePassword: boolean }>('/account/password', {
       method: 'PUT',
       body: JSON.stringify({ currentPassword, newPassword }),
     })
+    // The change ends every older token, this session's included: keep the fresh one the server returns.
+    if (data.token) setToken(data.token)
+    const stored = getStoredUser()
+    if (stored) setStoredUser({ ...stored, mustChangePassword: false })
+    return data
   },
 
   async updateSpecialistProfile(body: {
