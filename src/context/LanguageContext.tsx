@@ -2424,6 +2424,13 @@ const translations: Record<Language, Record<string, string>> = {
     'wpe.ticket_failed': 'Failed to submit ticket.',
     'wpe.users_sub': '{n} accounts',
     'wpe.years_exp': '{n} years experience',
+    // qaa:start
+    'qaa.audit_area_orgs': 'Organizations',
+    'qaa.audit_org_approved': 'Organization approved',
+    'qaa.audit_org_rejected': 'Organization rejected',
+    'qaa.audit_org_updated': 'Organization seats or price changed',
+    'qaa.settle_already_paid': 'Already paid out before:',
+    // qaa:end
   },
   ar: {
     // Landing page
@@ -4837,6 +4844,13 @@ const translations: Record<Language, Record<string, string>> = {
     'wpe.ticket_failed': 'تعذر إرسال التذكرة.',
     'wpe.users_sub': '{n} حساب',
     'wpe.years_exp': '{n} سنوات خبرة',
+    // qaa:start
+    'qaa.audit_area_orgs': 'المؤسسات',
+    'qaa.audit_org_approved': 'تمت الموافقة على مؤسسة',
+    'qaa.audit_org_rejected': 'تم رفض مؤسسة',
+    'qaa.audit_org_updated': 'تم تعديل مقاعد مؤسسة أو سعرها',
+    'qaa.settle_already_paid': 'تم دفعه سابقًا:',
+    // qaa:end
   },
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Coins, CheckCircle2, Clock, ArrowRight, ShieldCheck, UserCheck } from 'lucide-react'
+import { Coins, CheckCircle2, AlertCircle, Clock, ArrowRight, ShieldCheck, UserCheck } from 'lucide-react'
 import { Card, PageHead, Skeleton, Gate, Btn, Dialog, Field, inputCls, type DemoState } from '../../ui'
 import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
@@ -15,6 +15,7 @@ export default function FinancePayouts() {
   const [payoutRef, setPayoutRef] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [toastMsg, setToastMsg] = useState('')
+  const [toastBad, setToastBad] = useState(false)
 
   const loadData = () => {
     setState('loading')
@@ -59,12 +60,15 @@ export default function FinancePayouts() {
         expectedAmount: selectedSpecialist.pendingAmount ?? 0,
         reference: payoutRef.trim() || undefined,
       })
+      setToastBad(false)
       setToastMsg(t('wpe.payout_settled', 'Disbursement settled for {name}').replace('{name}', selectedSpecialist.name))
       setSelectedSpecialist(null)
       setPayoutRef('')
       loadData()
     } catch (err: any) {
+      setToastBad(true)
       setToastMsg(err?.message || t('wpe.payout_failed', 'Could not settle this payout.'))
+      window.scrollTo({ top: 0, behavior: 'smooth' })
       if (err?.code === 'AMOUNT_CHANGED' || err?.code === 'NOTHING_TO_SETTLE') {
         // Show the fresh balance and let the officer confirm again.
         setSelectedSpecialist(null)
@@ -84,8 +88,8 @@ export default function FinancePayouts() {
       />
 
       {toastMsg && (
-        <div className="mb-5 p-4 rounded-xl bg-ok-tint border border-ok/20 text-ink font-semibold flex items-center gap-2">
-          <CheckCircle2 size={18} className="text-ok" />
+        <div role={toastBad ? 'alert' : 'status'} className={`mb-5 p-4 rounded-xl border text-ink font-semibold flex items-center gap-2 ${toastBad ? 'bg-bad-tint border-bad/30' : 'bg-ok-tint border-ok/20'}`}>
+          {toastBad ? <AlertCircle size={18} className="text-bad" aria-hidden /> : <CheckCircle2 size={18} className="text-ok" aria-hidden />}
           <span>{toastMsg}</span>
         </div>
       )}
@@ -291,6 +295,12 @@ export default function FinancePayouts() {
                 <span className="text-ink-2">{t('wpe.settle_platform_cut', 'Platform Cut ({pct}):').replace('{pct}', pct)}</span>
                 <span className="font-bold text-ink-2">-{(selectedSpecialist.platformFee ?? 0).toLocaleString('en-US')} EGP</span>
               </div>
+              {(selectedSpecialist.paidAmount ?? 0) > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-ink-2">{t('qaa.settle_already_paid', 'Already paid out before:')}</span>
+                  <span className="font-bold text-ink-2">-{(selectedSpecialist.paidAmount ?? 0).toLocaleString('en-US')} EGP</span>
+                </div>
+              )}
               <div className="pt-2 border-t border-line flex justify-between text-[16px]">
                 <span className="font-bold">{t('finance.net_payout', 'Net Payout to Specialist:')}</span>
                 <span className="font-bold text-recover">
