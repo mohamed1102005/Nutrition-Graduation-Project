@@ -11,8 +11,10 @@ dotenv.config({ path: join(__dirname, '../.env') })
 import express from 'express'
 import cors from 'cors'
 import { errorHandler } from './middleware/errorHandler.js'
+import { parseTrustProxy } from './utils/rateLimit.js'
 
 const app = express()
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY)) // TRUST_PROXY (see parseTrustProxy); off by default
 
 // Allow requests from the Vite dev server (and future production origin).
 // The CLIENT_ORIGIN env var is set in .env; CORS will block any other origin.

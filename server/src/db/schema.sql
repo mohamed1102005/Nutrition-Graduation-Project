@@ -34,7 +34,9 @@ CREATE TABLE users (
   role            TEXT    NOT NULL CHECK (role IN ('client', 'specialist', 'admin', 'org_admin', 'finance')),
   organization_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL,
   status          TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
-  last_active_at  TEXT,                 -- updated on every authenticated request
+  last_active_at  TEXT,                 -- updated on authenticated requests, at most once a minute
+  token_version   INTEGER NOT NULL DEFAULT 0,   -- a JWT is valid only while its `tv` equals this; bumped on password change/reset
+  must_change_password INTEGER NOT NULL DEFAULT 0, -- 1 = temporary password: only /auth/me and /account/password work until it is changed
   created_at      TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 

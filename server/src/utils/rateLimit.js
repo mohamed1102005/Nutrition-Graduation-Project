@@ -2,6 +2,7 @@
 //
 // Good enough for a single-server demo: it slows down password guessing and
 // mass sign-ups. Counters live in memory, so they reset when the server restarts.
+// Behind a reverse proxy, set TRUST_PROXY (see parseTrustProxy) or every user shares the proxy's address.
 
 export function createAttemptLimiter({ max, windowMs }) {
   const hits = new Map() // key -> { count, resetAt }
@@ -29,6 +30,20 @@ export function createAttemptLimiter({ max, windowMs }) {
       hits.delete(key)
     },
   }
+}
+
+/**
+ * Value for Express's `trust proxy`, from the TRUST_PROXY env var. Unset means "do not trust any proxy":
+ * req.ip is then the socket address and an X-Forwarded-For header from a client is ignored, so it cannot be
+ * used to dodge the limiters. Behind a reverse proxy set it to the number of proxies (1), or to a subnet
+ * name such as "loopback". "true" trusts every hop and is only safe when the app is reachable through the proxy alone.
+ */
+export function parseTrustProxy(value) {
+  const v = String(value ?? '').trim()
+  if (!v || v === 'false') return false
+  if (v === 'true') return true
+  if (/^\d+$/.test(v)) return Number(v)
+  return v
 }
 
 export function tooManyAttempts(res, seconds) {

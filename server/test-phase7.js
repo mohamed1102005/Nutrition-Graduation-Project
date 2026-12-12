@@ -154,7 +154,8 @@ async function run() {
     assert.strictEqual(r.json.data.user.name, 'Renamed Client')
     ok('User can change their name')
 
-    r = await call('PUT', '/account', fresh.token, { email: 'sara@demo.com' })
+    // Changing the email needs the current password (see test-auth-security.js for the rest).
+    r = await call('PUT', '/account', fresh.token, { email: 'sara@demo.com', currentPassword: 'demo1234' })
     assert.strictEqual(r.status, 409)
     ok('Email already in use is rejected')
 

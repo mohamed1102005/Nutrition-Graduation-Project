@@ -5,6 +5,7 @@
 // - POST /api/auth/login    (public)
 // - GET  /api/auth/me       (authenticated, any role)
 
+import { randomInt } from 'node:crypto'
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
@@ -20,6 +21,34 @@ const router = Router()
 // 10 wrong passwords per e-mail+IP every 15 minutes; 30 sign-ups per IP per hour.
 const loginLimiter = createAttemptLimiter({ max: 10, windowMs: 15 * 60 * 1000 })
 const signupLimiter = createAttemptLimiter({ max: 30, windowMs: 60 * 60 * 1000 })
+// Password reset: every request counts (a request is the thing being limited, not a failure).
+// 5 reset e-mails per address per hour, 20 per IP per hour, 10 reset attempts per IP per 15 minutes.
+const forgotEmailLimiter = createAttemptLimiter({ max: 5, windowMs: 60 * 60 * 1000 })
+const forgotIpLimiter = createAttemptLimiter({ max: 20, windowMs: 60 * 60 * 1000 })
+const resetLimiter = createAttemptLimiter({ max: 10, windowMs: 15 * 60 * 1000 })
+
+// Compared against when the e-mail is unknown, so a login for a missing account takes as long as a wrong password.
+const DUMMY_HASH = bcrypt.hashSync('rebound-no-such-account', 10)
+
+/**
+ * Whether forgot-password may return the reset token in its response. Only for local demos without an
+ * e-mail service: needs EXPOSE_RESET_TOKEN=true AND a non-production NODE_ENV. In production the flag is ignored.
+ * Read at request time because .env is loaded after the route modules are imported.
+ */
+export function resetTokenExposed() {
+  return process.env.EXPOSE_RESET_TOKEN === 'true' && process.env.NODE_ENV !== 'production'
+}
+
+/** Called once at startup (index.js): say so loudly if the demo flag is set where it must not be. */
+export function warnUnsafeAuthConfig() {
+  if (process.env.EXPOSE_RESET_TOKEN === 'true') {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('WARNING: EXPOSE_RESET_TOKEN=true is IGNORED in production. Reset tokens are never returned by the API. Remove it from .env.')
+    } else {
+      console.warn('Warning: EXPOSE_RESET_TOKEN=true returns password-reset tokens in API responses. Anyone who knows an email can take over that account. Local demos only.')
+    }
+  }
+}
 
 // ── Validation schemas ───────────────────────────────────────────────────────
 
@@ -33,8 +62,8 @@ const documentSchema = z.object({
 const packageSchema = z.object({
   name: z.string().trim().min(1),
   description: z.string().trim().optional(),
-  sessionsCount: z.number().int().min(1),
-  priceEgp: z.number().int().nonnegative(),
+  sessionsCount: z.number().int().min(1).max(52),
+  priceEgp: z.number().int().min(1).max(100000),
 })
 
 const registerSchema = z.object({
@@ -47,15 +76,16 @@ const registerSchema = z.object({
   credentials: z.string().trim().optional(),
   city: z.string().trim().optional(),
   bio: z.string().trim().optional(),
-  rateEgp: z.number().int().nonnegative().optional(),
-  yearsExperience: z.number().int().nonnegative().optional(),
+  // A session is never free: 0 would let a specialist sell sessions for nothing. Leave it out to set it later.
+  rateEgp: z.number().int().min(1).max(100000).optional(),
+  yearsExperience: z.number().int().min(0).max(70).optional(),
   languages: z.string().trim().optional(),
   focusTags: z.union([z.string().trim(), z.array(z.string().trim())]).optional(),
-  nationalId: z.string().trim().optional(),
-  syndicateId: z.string().trim().optional(),
+  nationalId: z.string().trim().min(8).max(30).regex(/^[A-Za-z0-9 -]+$/, 'Letters, digits, spaces and dashes only.').optional(),
+  syndicateId: z.string().trim().min(3).max(40).regex(/^[A-Za-z0-9 /-]+$/, 'Letters, digits, spaces, dashes and slashes only.').optional(),
   credentialDoc: z.string().trim().optional(),
   documents: z.union([z.string().trim(), z.array(documentSchema)]).optional(),
-  packages: z.array(packageSchema).optional(),
+  packages: z.array(packageSchema).max(10).optional(),
 })
 
 const loginSchema = z.object({
@@ -106,7 +136,7 @@ export function generateInviteCode() {
   const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
   let code = ''
   for (let i = 0; i < 8; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length))
+    code += chars.charAt(randomInt(chars.length))
   }
   return code
 }
@@ -148,6 +178,13 @@ function buildOrganizationPayload(orgId, role) {
   }
 }
 
+// Government and licence numbers are never sent back in full: the last four characters are enough to recognise them.
+export function maskId(value) {
+  const v = String(value ?? '').trim()
+  if (!v) return null
+  return v.length <= 4 ? '*'.repeat(v.length) : `${'*'.repeat(v.length - 4)}${v.slice(-4)}`
+}
+
 function buildUserPayload(user) {
   const result = {
     id: user.id,
@@ -158,6 +195,8 @@ function buildUserPayload(user) {
     organization: buildOrganizationPayload(user.organization_id, user.role),
     createdAt: user.created_at,
     lastActiveAt: user.last_active_at,
+    // true = temporary password: the app shows only the change-password screen until it is replaced
+    mustChangePassword: Boolean(user.must_change_password),
   }
 
   if (user.role === 'client') {
@@ -180,8 +219,8 @@ function buildUserPayload(user) {
       result.focusTags = specialist.focus_tags ? specialist.focus_tags.split(',').map((t) => t.trim()) : []
       result.yearsExperience = specialist.years_experience
       result.languages = specialist.languages
-      result.nationalId = specialist.national_id
-      result.syndicateId = specialist.syndicate_id
+      result.nationalId = maskId(specialist.national_id)
+      result.syndicateId = maskId(specialist.syndicate_id)
       try {
         result.documents = specialist.documents ? JSON.parse(specialist.documents) : []
       } catch {
@@ -194,8 +233,9 @@ function buildUserPayload(user) {
 }
 
 // Helper to sign 7-day JWT tokens
-function signToken(userId, role) {
-  return jwt.sign({ sub: userId, role }, process.env.JWT_SECRET, { expiresIn: '7d' })
+// `tv` is the user's token_version: the token stops working once a password change or reset bumps it.
+function signToken(userId, role, tokenVersion = 0) {
+  return jwt.sign({ sub: userId, role, tv: tokenVersion }, process.env.JWT_SECRET, { expiresIn: '7d' })
 }
 
 // ── Routes ──────────────────────────────────────────────────────────────────
@@ -290,7 +330,7 @@ router.post('/register', validate(registerSchema), (req, res) => {
         city || 'Cairo',
         yearsExperience || 0,
         languages || 'Arabic,English',
-        rateEgp || 0,
+        rateEgp || 0, // 0 = not set yet: approval is blocked until the specialist sets a rate
         primaryDoc,
         nationalId || null,
         syndicateId || null,
@@ -312,7 +352,7 @@ router.post('/register', validate(registerSchema), (req, res) => {
   })
 
   const newUser = createUserTransaction()
-  const token = signToken(newUser.id, newUser.role)
+  const token = signToken(newUser.id, newUser.role, newUser.token_version)
   const userPayload = buildUserPayload(newUser)
 
   res.status(201).json({
@@ -337,7 +377,9 @@ router.post('/login', validate(loginSchema), (req, res) => {
 
   const user = db.prepare('SELECT * FROM users WHERE email = ? COLLATE NOCASE').get(email)
 
-  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+  // Always run bcrypt, against a dummy hash when the e-mail is unknown, so timing does not reveal which e-mails exist.
+  const passwordOk = bcrypt.compareSync(password, user ? user.password_hash : DUMMY_HASH)
+  if (!user || !passwordOk) {
     loginLimiter.hit(limitKey) // only failures count
     return res.status(401).json({
       error: { code: 'INVALID_CREDENTIALS', message: 'Invalid email or password.' },
@@ -356,7 +398,7 @@ router.post('/login', validate(loginSchema), (req, res) => {
   db.prepare("UPDATE users SET last_active_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = ?").run(user.id)
   user.last_active_at = new Date().toISOString()
 
-  const token = signToken(user.id, user.role)
+  const token = signToken(user.id, user.role, user.token_version)
   const userPayload = buildUserPayload(user)
 
   res.json({
@@ -542,8 +584,9 @@ router.post('/join', validate(joinSchema), (req, res) => {
 // There is no email service in this project, so the reset token is a signed,
 // short-lived JWT. It embeds part of the CURRENT password hash, which makes it
 // single-use: once the password changes, the token stops validating.
-// The token is only returned in the API response when EXPOSE_RESET_TOKEN=true
-// (demo mode). Otherwise it is only written to the server log.
+// The token is never logged and never returned by the API, with one exception: local demos
+// (no e-mail service) may set EXPOSE_RESET_TOKEN=true, and only outside production (see resetTokenExposed).
+// A real deployment must send the token by e-mail from here.
 
 const forgotSchema = z.object({ email: z.string().trim().email('Valid email address required.') })
 const resetSchema = z.object({
@@ -552,6 +595,12 @@ const resetSchema = z.object({
 })
 
 router.post('/forgot-password', validate(forgotSchema), (req, res) => {
+  const emailKey = req.body.email.toLowerCase()
+  const wait = Math.max(forgotIpLimiter.retryAfter(req.ip), forgotEmailLimiter.retryAfter(emailKey))
+  if (wait) return tooManyAttempts(res, wait)
+  forgotIpLimiter.hit(req.ip)
+  forgotEmailLimiter.hit(emailKey)
+
   const user = db.prepare('SELECT id, email, password_hash, status FROM users WHERE email = ? COLLATE NOCASE').get(req.body.email)
   const data = { message: 'If that email exists, a reset link has been sent.' }
 
@@ -561,8 +610,11 @@ router.post('/forgot-password', validate(forgotSchema), (req, res) => {
       process.env.JWT_SECRET,
       { expiresIn: '30m' }
     )
-    console.log(`[password reset] token for ${user.email}: ${resetToken}`)
-    if (process.env.EXPOSE_RESET_TOKEN === 'true') data.resetToken = resetToken
+    // TODO(e-mail): deliver `resetToken` to user.email here. Until a mailer exists nothing sends it.
+    if (resetTokenExposed()) {
+      data.resetToken = resetToken
+      console.log(`[password reset] demo token for ${user.email}: ${resetToken}`)
+    }
   }
 
   // Same response whether or not the account exists, so emails cannot be probed.
@@ -570,6 +622,10 @@ router.post('/forgot-password', validate(forgotSchema), (req, res) => {
 })
 
 router.post('/reset-password', validate(resetSchema), (req, res) => {
+  const wait = resetLimiter.retryAfter(req.ip)
+  if (wait) return tooManyAttempts(res, wait)
+  resetLimiter.hit(req.ip)
+
   const invalid = () =>
     res.status(400).json({ error: { code: 'INVALID_RESET_TOKEN', message: 'This reset link is invalid or has expired.' } })
 
@@ -584,7 +640,11 @@ router.post('/reset-password', validate(resetSchema), (req, res) => {
   const user = db.prepare('SELECT id, password_hash FROM users WHERE id = ?').get(payload.sub)
   if (!user || user.password_hash.slice(-12) !== payload.h) return invalid()
 
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(req.body.newPassword, 10), user.id)
+  // The new password ends every session signed in with the old one, and a temporary password is gone.
+  db.prepare('UPDATE users SET password_hash = ?, token_version = token_version + 1, must_change_password = 0 WHERE id = ?').run(
+    bcrypt.hashSync(req.body.newPassword, 10),
+    user.id
+  )
   res.json({ data: { success: true } })
 })
 
@@ -593,7 +653,7 @@ router.post('/reset-password', validate(resetSchema), (req, res) => {
  * Returns the currently authenticated user with role-specific profile details.
  */
 router.get('/me', requireAuth, (req, res) => {
-  const user = db.prepare('SELECT id, name, email, role, status, organization_id, last_active_at, created_at FROM users WHERE id = ?').get(req.user.id)
+  const user = db.prepare('SELECT id, name, email, role, status, organization_id, must_change_password, last_active_at, created_at FROM users WHERE id = ?').get(req.user.id)
 
   if (!user) {
     return res.status(404).json({

@@ -131,6 +131,7 @@ export function priceSession({ clientId, specialist, sessionType, packageId }) {
       .prepare('SELECT id, name, sessions_count, price_egp FROM specialist_packages WHERE id = ? AND specialist_id = ?')
       .get(packageId, specialist.user_id)
     if (!pkg) throw fail(400, 'INVALID_PACKAGE', 'Selected package does not belong to this specialist.')
+    if (!(pkg.price_egp > 0)) throw fail(409, 'PACKAGE_PRICE_NOT_SET', 'This package has no valid price, so it cannot be bought.')
     const credit = findOpenPackagePurchase(clientId, specialist.user_id, packageId)
     return {
       kind: credit ? 'credit' : 'package',
@@ -177,6 +178,11 @@ export const createBooking = db.transaction((clientId, input) => {
     }
   } else if (specialist.organization_id !== null && specialist.organization_id !== undefined) {
     throw fail(403, 'FORBIDDEN', 'Individual members may only book platform specialists.')
+  }
+
+  // A platform specialist must have a price. A rate of 0 (set after approval, or legacy data) would sell sessions for free.
+  if (!specialist.organization_id && !(specialist.rate_egp > 0)) {
+    throw fail(409, 'SPECIALIST_RATE_NOT_SET', 'This specialist has not set a session rate yet, so they cannot be booked right now.')
   }
 
   // Nobody books outside their care team: org admins assign for members, and individuals

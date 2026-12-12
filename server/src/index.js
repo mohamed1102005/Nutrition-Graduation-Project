@@ -4,6 +4,7 @@
 import app from './app.js'
 import { startBookingLifecycleJob } from './services/bookingLifecycle.js'
 import { startSlotRefillJob } from './services/slots.js'
+import { warnUnsafeAuthConfig } from './routes/auth.js'
 
 // Refuse to start with a missing or placeholder signing secret: anyone who knows
 // the placeholder could forge a login token.
@@ -20,6 +21,7 @@ if (secret === 'change-me') {
   console.warn('Warning: JWT_SECRET is the placeholder "change-me". Fine for local demos, never for production.')
 }
 
+warnUnsafeAuthConfig()
 startBookingLifecycleJob()
 startSlotRefillJob()
 
