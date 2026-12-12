@@ -619,3 +619,9 @@ Authorization: Bearer {{loginOrgAdmin.response.body.data.token}}
 ### Org admin: billing with the seat-day calculation (invoices carry seatDays and daysInPeriod)
 GET {{baseUrl}}/api/org/billing
 Authorization: Bearer {{loginOrgAdmin.response.body.data.token}}
+### WP-C specialist portal changes
+# GET /api/specialists now needs a Bearer token and never returns email; reviews return client { name: "Verified client" } (no id); only completed sessions can be reviewed.
+# PUT /specialist/clients/:id/plans/:service  items may carry "id" (updated in place); saving without planId edits the live plan; ptCleared is honoured only from a physical therapist.
+# PATCH /specialist/bookings/:id/no-show  409 TOO_EARLY before start+15 min, 409 CLIENT_JOINED if the client entered the room.
+# POST /specialist/schedule/slots  startsAt snaps to the 30-minute Cairo grid; 409 SLOT_OVERLAP on overlap.
+# GET /specialist/clients/:id  internal notes (visible_to_client = 0) are returned to their author only.

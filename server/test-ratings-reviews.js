@@ -14,7 +14,14 @@ async function run() {
 
   try {
     // 1. Directory returns ratings, reviewsCount, clientsCount
-    const spRes = await (await fetch(`${baseUrl}/specialists`)).json()
+    const saraDirLogin = await (
+      await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'sara@demo.com', password: 'demo1234' }),
+      })
+    ).json()
+    const spRes = await (await fetch(`${baseUrl}/specialists`, { headers: { Authorization: `Bearer ${saraDirLogin.data.token}` } })).json()
     assert.strictEqual(spRes.data.specialists.length >= 6, true)
     const mona = spRes.data.specialists.find((s) => s.name.includes('Mona'))
     assert.ok(mona, 'Specialist Mona must exist')
@@ -31,7 +38,8 @@ async function run() {
     assert.ok(revRes.data.summary.breakdown, 'Breakdown must exist')
     assert.ok(Array.isArray(revRes.data.reviews), 'Reviews must be an array')
     assert.ok(revRes.data.reviews.length >= 4, 'Must return seeded reviews')
-    assert.ok(revRes.data.reviews[0].client.name, 'Review must include client name')
+    assert.strictEqual(revRes.data.reviews[0].client.name, 'Verified client', 'Reviewers are anonymous')
+    assert.strictEqual(revRes.data.reviews[0].client.id, undefined, 'No client id in public reviews')
     console.log('  ✓ GET /api/specialists/:id/reviews returns summary breakdown and reviews list')
 
     // 3. Unauthenticated / unverified user cannot review

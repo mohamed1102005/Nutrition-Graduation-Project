@@ -566,7 +566,7 @@ export const api = {
         rating: number
         comment: string
         createdAt: string
-        client: { id: number; name: string }
+        client: { name: string }
       }>
       eligibility: {
         canReview: boolean

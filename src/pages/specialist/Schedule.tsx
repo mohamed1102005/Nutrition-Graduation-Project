@@ -6,7 +6,7 @@ import { useLanguage } from '../../context/LanguageContext'
 
 // Every cell of the grid is one 30-minute slot. A slot only exists in the
 // database once the specialist opens it, so "Closed" cells have no slot yet.
-type Cell = { id: number; booked: boolean; booking?: { id: number; status: string; client: { id: number; name: string }; topic: string } }
+type Cell = { id: number; booked: boolean; booking?: { id: number; status: string; client: { id: number; name: string }; topic: string; clientJoined: boolean } }
 
 const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const FIRST = 8 * 60
@@ -17,56 +17,77 @@ const t12 = (m: number) => {
   return `${h % 12 || 12}:${String(m % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
 }
 
-// Monday 00:00 (local time) of the week that is `offset` weeks from now.
+// The grid is always in Cairo time, wherever the browser is. A "week start" is the Cairo Monday as a
+// UTC-midnight Date, so adding days to it never meets a clock change.
+const cairoFmt = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Africa/Cairo', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23',
+})
+function cairoParts(ms: number) {
+  const p = Object.fromEntries(cairoFmt.formatToParts(new Date(ms)).map((x) => [x.type, Number(x.value)]))
+  return { y: p.year, mo: p.month, d: p.day, h: p.hour, mi: p.minute, s: p.second }
+}
+const cairoOffset = (ms: number) => {
+  const p = cairoParts(ms)
+  return Date.UTC(p.y, p.mo - 1, p.d, p.h, p.mi, p.s) - Math.floor(ms / 1000) * 1000
+}
+function cairoWallToUtc(y: number, mo: number, d: number, h: number, mi: number) {
+  const wall = Date.UTC(y, mo - 1, d, h, mi)
+  let utc = wall - cairoOffset(wall)
+  utc = wall - cairoOffset(utc)
+  return new Date(utc)
+}
+// Day of the week in Cairo right now: 0 = Monday.
+const todayIndex = () => {
+  const p = cairoParts(Date.now())
+  return (new Date(Date.UTC(p.y, p.mo - 1, p.d)).getUTCDay() + 6) % 7
+}
+// Cairo Monday (as a UTC-midnight Date) of the week that is `offset` weeks from now.
 function weekStart(offset: number) {
-  const d = new Date()
-  d.setHours(0, 0, 0, 0)
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + offset * 7)
-  return d
+  const p = cairoParts(Date.now())
+  return new Date(Date.UTC(p.y, p.mo - 1, p.d - todayIndex() + offset * 7))
 }
-const dayDate = (start: Date, d: number) => {
-  const x = new Date(start)
-  x.setDate(x.getDate() + d)
-  return x
-}
+const dayDate = (start: Date, d: number) => new Date(start.getTime() + d * 86400000)
 const slotStart = (start: Date, d: number, m: number) => {
   const x = dayDate(start, d)
-  x.setHours(Math.floor(m / 60), m % 60, 0, 0)
-  return x
+  return cairoWallToUtc(x.getUTCFullYear(), x.getUTCMonth() + 1, x.getUTCDate(), Math.floor(m / 60), m % 60)
 }
+
+const NO_SHOW_GRACE_MS = 15 * 60 * 1000
 
 export default function Schedule() {
   const { t } = useLanguage()
   const [week, setWeek] = useState(0)
-  const [day, setDay] = useState(() => (new Date().getDay() + 6) % 7)
+  const [day, setDay] = useState(() => todayIndex())
   const [cells, setCells] = useState<Record<string, Cell>>({})
   const [pick, setPick] = useState<{ d: number; m: number } | null>(null)
   const [state, setState] = useState<DemoState>('loading')
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const [confirmNoShow, setConfirmNoShow] = useState(false)
 
   const start = weekStart(week)
   const key = (d: number, m: number) => `${d}-${hm(m)}`
-  const dateLabel = (d: number) => dayDate(start, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+  const dateLabel = (d: number) => dayDate(start, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
   const isPast = (d: number, m: number) => slotStart(start, d, m).getTime() <= Date.now()
 
   const load = useCallback(() => {
     setState('loading')
-    const from = start.toISOString()
-    const to = dayDate(start, 7).toISOString()
+    const from = slotStart(start, 0, 0).toISOString()
+    const to = slotStart(start, 7, 0).toISOString()
     api
       .getSpecialistSchedule({ from, to })
       .then((res) => {
         const map: Record<string, Cell> = {}
         res.slots.forEach((s: any) => {
-          const dt = new Date(s.startsAt)
-          const d = (dt.getDay() + 6) % 7
-          const k = `${d}-${hm(dt.getHours() * 60 + dt.getMinutes())}`
+          const p = cairoParts(Date.parse(s.startsAt))
+          const d = Math.round((Date.UTC(p.y, p.mo - 1, p.d) - start.getTime()) / 86400000)
+          if (d < 0 || d > 6) return
+          const k = `${d}-${hm(p.h * 60 + p.mi)}`
           map[k] = {
             id: s.id,
             booked: s.isBooked,
             booking: s.booking
-              ? { id: s.booking.id, status: s.booking.status, client: s.booking.client, topic: s.booking.notes || s.booking.sessionType }
+              ? { id: s.booking.id, status: s.booking.status, client: s.booking.client, topic: s.booking.notes || s.booking.sessionType, clientJoined: Boolean(s.booking.clientJoined) }
               : undefined,
           }
         })
@@ -133,6 +154,9 @@ export default function Schedule() {
   const pb = pc?.booking
   const pickStart = pick ? slotStart(start, pick.d, pick.m) : null
   const pickStarted = pickStart ? pickStart.getTime() <= Date.now() : false
+  const noShowFrom = pickStart ? new Date(pickStart.getTime() + NO_SHOW_GRACE_MS) : null
+  const noShowOpen = noShowFrom ? noShowFrom.getTime() <= Date.now() : false
+  const timeLabel = (d: Date) => d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' })
 
   return (
     <div>
@@ -159,11 +183,11 @@ export default function Schedule() {
           <div className="min-w-[860px] grid grid-cols-[64px_repeat(7,1fr)]">
             <div className="border-b border-line" />
             {dayNames.map((n, d) => {
-              const today = week === 0 && d === (new Date().getDay() + 6) % 7
+              const today = week === 0 && d === todayIndex()
               return (
                 <div key={n} className={`px-2 py-3 text-center border-b border-line ${today ? 'bg-ink text-white' : ''}`}>
                   <p className="text-[13px] font-semibold">{n}</p>
-                  <p className="num text-[20px]">{dayDate(start, d).getDate()}</p>
+                  <p className="num text-[20px]">{dayDate(start, d).getUTCDate()}</p>
                 </div>
               )
             })}
@@ -183,7 +207,7 @@ export default function Schedule() {
             {dayNames.map((n, d) => (
               <button key={n} role="radio" aria-checked={day === d} onClick={() => setDay(d)} className={`min-h-14 rounded-xl border flex flex-col items-center justify-center cursor-pointer ${day === d ? 'bg-ink text-white border-ink' : 'bg-white border-line'}`}>
                 <span className="text-[13px] font-semibold">{n}</span>
-                <span className="num text-[18px]">{dayDate(start, d).getDate()}</span>
+                <span className="num text-[18px]">{dayDate(start, d).getUTCDate()}</span>
               </button>
             ))}
           </div>
@@ -215,6 +239,12 @@ export default function Schedule() {
                 <p className="text-ink-2">{pb.topic}</p>
                 {pb.status === 'completed' && <p className="mt-2 font-semibold">{t('schedule.completed', 'This session is completed.')}</p>}
                 {pb.status === 'no_show' && <p className="mt-2 font-semibold">{t('schedule.no_show_done', 'The client did not attend. The session is still paid to you.')}</p>}
+                {pb.status === 'confirmed' && pickStarted && pb.clientJoined && (
+                  <p className="mt-2 text-ink-2">{t('wpc.noshow_joined', 'The client joined this session, so it cannot be marked as a no-show.')}</p>
+                )}
+                {pb.status === 'confirmed' && pickStarted && !pb.clientJoined && !noShowOpen && noShowFrom && (
+                  <p className="mt-2 text-ink-2">{t('wpc.noshow_wait', 'You can mark a no-show from {time}, 15 minutes after the session starts.').replace('{time}', timeLabel(noShowFrom))}</p>
+                )}
                 <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
                   <Btn variant="secondary" onClick={() => setPick(null)}>{t('common.close', 'Close')}</Btn>
                   {pb.status === 'confirmed' && !pickStarted && (
@@ -223,7 +253,7 @@ export default function Schedule() {
                     </Btn>
                   )}
                   {pb.status === 'confirmed' && pickStarted && (
-                    <Btn variant="secondary" disabled={busy} onClick={() => run(() => api.specialistNoShowBooking(pb.id), t('schedule.no_show_msg', 'Marked as a no-show. The client was told.'))}>
+                    <Btn variant="secondary" disabled={busy || !noShowOpen || pb.clientJoined} onClick={() => setConfirmNoShow(true)}>
                       {t('schedule.mark_no_show', 'Client did not attend')}
                     </Btn>
                   )}
@@ -258,6 +288,22 @@ export default function Schedule() {
             )}
           </>
         )}
+      </Dialog>
+
+      <Dialog open={confirmNoShow} onClose={() => setConfirmNoShow(false)} title={t('wpc.noshow_title', 'Mark this client as a no-show?')}>
+        <p className="text-ink-2">{t('wpc.noshow_body', '{name} will lose this session and it will be paid to you. Only confirm if they never joined the session room.').replace('{name}', pb?.client.name ?? '')}</p>
+        <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
+          <Btn variant="secondary" onClick={() => setConfirmNoShow(false)}>{t('client_detail.t_cancel', 'Cancel')}</Btn>
+          <Btn
+            disabled={busy || !pb}
+            onClick={() => {
+              setConfirmNoShow(false)
+              if (pb) run(() => api.specialistNoShowBooking(pb.id), t('schedule.no_show_msg', 'Marked as a no-show. The client was told.'))
+            }}
+          >
+            {t('wpc.noshow_confirm', 'Yes, they did not attend')}
+          </Btn>
+        </div>
       </Dialog>
     </div>
   )

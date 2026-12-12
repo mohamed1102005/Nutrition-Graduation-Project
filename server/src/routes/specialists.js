@@ -1,7 +1,7 @@
 // specialists.js — Public specialist directory and availability slots.
 //
 // Endpoints:
-// - GET  /api/specialists             (public) -> filtered, sorted list with nextAvailable, rating, clientsCount
+// - GET  /api/specialists             (signed in) -> filtered, sorted list with nextAvailable, rating, clientsCount
 // - GET  /api/specialists/:id         (public) -> profile, packages, rating, clientsCount
 // - GET  /api/specialists/:id/slots   (public) -> open future slots
 // - GET  /api/specialists/:id/reviews (public/optional auth) -> reviews summary, reviews list, client eligibility
@@ -28,13 +28,13 @@ const SERVICE_TYPE_MAP = {
   physical_therapist: 'physical_therapist',
 }
 
-/** True once the client has had at least one finished session with this specialist. */
+/** True once the client has had at least one completed session with this specialist (a no-show is not a session). */
 function hasHadSession(clientId, specialistId) {
   return Boolean(
     db
       .prepare(
         `SELECT 1 FROM bookings
-         WHERE client_id = ? AND specialist_id = ? AND status IN ('completed', 'no_show')
+         WHERE client_id = ? AND specialist_id = ? AND status = 'completed'
          LIMIT 1`
       )
       .get(clientId, specialistId)
@@ -55,14 +55,15 @@ const TYPE_TO_SERVICE = {
  *   - sort: 'soonest' | 'rate' | 'low' | 'high' | 'experience' | 'exp'
  * Approved specialists only.
  */
-router.get('/', (req, res) => {
+// There is no browsable marketplace: the list needs a signed-in account.
+// Emails are never part of a directory row.
+router.get('/', requireAuth, (req, res) => {
   const { type, q, sort = 'soonest' } = req.query
 
   let query = `
     SELECT 
       u.id,
       u.name,
-      u.email,
       s.type,
       s.credentials,
       s.bio,
@@ -193,10 +194,10 @@ function resolveSpecialistId(param) {
     .prepare(
       `SELECT u.id FROM users u
        JOIN specialists s ON s.user_id = u.id
-       WHERE LOWER(u.email) LIKE ? ESCAPE '\\' OR LOWER(u.name) LIKE ? ESCAPE '\\'
+       WHERE LOWER(u.name) LIKE ? ESCAPE '\\'
        LIMIT 2`
     )
-    .all(`${needle}%`, `%${needle}%`)
+    .all(`%${needle}%`)
   return rows.length === 1 ? rows[0].id : null
 }
 
@@ -245,7 +246,6 @@ router.get('/:id', optionalAuth, (req, res) => {
       `SELECT 
         u.id,
         u.name,
-        u.email,
         s.type,
         s.credentials,
         s.bio,
@@ -388,10 +388,8 @@ router.get('/:id/reviews', optionalAuth, (req, res) => {
         r.rating,
         r.comment,
         r.created_at,
-        r.client_id,
-        u.name AS client_name
+        r.client_id
       FROM specialist_reviews r
-      JOIN users u ON u.id = r.client_id
       WHERE r.specialist_id = ?
       ORDER BY r.created_at DESC`
     )
@@ -465,10 +463,8 @@ router.get('/:id/reviews', optionalAuth, (req, res) => {
         rating: r.rating,
         comment: r.comment,
         createdAt: r.created_at,
-        client: {
-          id: r.client_id,
-          name: r.client_name,
-        },
+        // Reviewers are never named: being a physical therapist's client is health information.
+        client: { name: 'Verified client' },
       })),
       eligibility: {
         canReview,
@@ -517,9 +513,8 @@ router.post('/:id/reviews', requireAuth, requireRole('client'), validate(reviewS
 
   const row = db
     .prepare(
-      `SELECT r.id, r.specialist_id, r.client_id, r.rating, r.comment, r.created_at, r.updated_at, u.name AS client_name
+      `SELECT r.id, r.specialist_id, r.client_id, r.rating, r.comment, r.created_at, r.updated_at
        FROM specialist_reviews r
-       JOIN users u ON u.id = r.client_id
        WHERE r.specialist_id = ? AND r.client_id = ?`
     )
     .get(specialistId, clientId)
@@ -534,10 +529,6 @@ router.post('/:id/reviews', requireAuth, requireRole('client'), validate(reviewS
         comment: row.comment,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
-        client: {
-          id: row.client_id,
-          name: row.client_name,
-        },
       },
     },
   })
