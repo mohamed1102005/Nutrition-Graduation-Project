@@ -985,8 +985,11 @@ export const api = {
     })
   },
 
-  async markOrgInvoicePaid(invoiceId: number) {
-    return apiFetch<{ invoice: any }>(`/finance/org-invoices/${invoiceId}/pay`, { method: 'PATCH' })
+  async markOrgInvoicePaid(invoiceId: number, reference?: string) {
+    return apiFetch<{ invoice: any }>(`/finance/org-invoices/${invoiceId}/pay`, {
+      method: 'PATCH',
+      body: JSON.stringify({ reference }),
+    })
   },
 
   // Engagement analytics (platform: all/b2c/b2b/organization, org admin: own organization)
@@ -1021,11 +1024,59 @@ export const api = {
     return apiFetch<{ specialists: any[] }>(`/admin/specialists${query}`)
   },
 
-  async updateSpecialistApproval(specialistId: number | string, status: 'approved' | 'rejected', reason?: string) {
+  async updateSpecialistApproval(
+    specialistId: number | string,
+    status: 'approved' | 'rejected',
+    opts: { reason?: string; reviewedDocuments?: string[]; acknowledgeNoDocuments?: boolean } = {},
+  ) {
     return apiFetch<{ specialist: any }>(`/admin/specialists/${specialistId}/approval`, {
       method: 'PATCH',
-      body: JSON.stringify({ status, reason }),
+      body: JSON.stringify({ status, ...opts }),
     })
+  },
+
+  async revealSpecialistIds(specialistId: number | string) {
+    return apiFetch<{ nationalId: string | null; syndicateId: string | null }>(`/admin/specialists/${specialistId}/identifiers`)
+  },
+
+  async getAdminAudit(params: { limit?: number; offset?: number; action?: string; q?: string } = {}) {
+    const qs = new URLSearchParams()
+    if (params.limit) qs.set('limit', String(params.limit))
+    if (params.offset) qs.set('offset', String(params.offset))
+    if (params.action && params.action !== 'all') qs.set('action', params.action)
+    if (params.q) qs.set('q', params.q)
+    const query = qs.toString() ? `?${qs.toString()}` : ''
+    return apiFetch<{
+      total: number
+      entries: {
+        id: number
+        actorName: string | null
+        actorRole: string | null
+        action: string
+        targetType: string | null
+        targetId: number | null
+        details: Record<string, unknown> | null
+        createdAt: string
+      }[]
+    }>(`/admin/audit${query}`)
+  },
+
+  // A specialist's own application: status, the admin's rejection reason, and re-submit.
+  async getSpecialistApplication() {
+    return apiFetch<{
+      application: {
+        approvalStatus: 'pending' | 'approved' | 'rejected'
+        rejectionReason: string | null
+        reviewedAt: string | null
+        rateEgp: number
+        needsRate: boolean
+        documents: { name: string; size: string | null }[]
+      }
+    }>('/specialist-application')
+  },
+
+  async resubmitSpecialistApplication() {
+    return apiFetch<{ application: any }>('/specialist-application/resubmit', { method: 'POST' })
   },
 
   async adminCreateUser(body: {
@@ -1083,21 +1134,24 @@ export const api = {
     }>('/finance/overview')
   },
 
-  async getFinanceTransactions(params: { method?: string; type?: string; q?: string } = {}) {
+  async getFinanceTransactions(params: { method?: string; type?: string; q?: string; page?: number; pageSize?: number } = {}) {
     const qs = new URLSearchParams()
+    if (params.page) qs.set('page', String(params.page))
+    if (params.pageSize) qs.set('pageSize', String(params.pageSize))
     if (params.method) qs.set('method', params.method)
     if (params.type) qs.set('type', params.type)
     if (params.q) qs.set('q', params.q)
     const query = qs.toString() ? `?${qs.toString()}` : ''
-    return apiFetch<{ totalCount: number; transactions: any[] }>(`/finance/transactions${query}`)
+    return apiFetch<{ totalCount: number; page: number; pageSize: number; pageCount: number; transactions: any[] }>(`/finance/transactions${query}`)
   },
 
   async getFinancePayouts() {
-    return apiFetch<{ specialists: any[]; history: any[] }>('/finance/payouts')
+    return apiFetch<{ commissionRate: number; specialists: any[]; history: any[] }>('/finance/payouts')
   },
 
   async settleFinancePayout(body: {
     specialistId: number
+    expectedAmount: number // what the officer was shown; the server answers 409 if it changed
     reference?: string // amounts are computed by the server
   }) {
     return apiFetch<{ payout: any }>('/finance/payouts/settle', {
@@ -1111,6 +1165,8 @@ export const api = {
       mrr: number
       totalActive: number
       tiers: Record<string, { count: number; price: number; revenue: number }>
+      other: { count: number; revenue: number; plans: string[] }
+      totalSubscribers: number
       subscribers: any[]
     }>('/finance/subscriptions')
   },

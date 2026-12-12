@@ -11,6 +11,7 @@
 
 import { Router } from 'express'
 import { z } from 'zod'
+import { randomInt } from 'node:crypto'
 import db from '../db/connection.js'
 import { requireAuth } from '../middleware/auth.js'
 import { requireRole } from '../middleware/requireRole.js'
@@ -19,6 +20,9 @@ import { toCamelCase } from '../utils/case.js'
 import { cancelBookingWithRefund, refundBooking } from '../services/payments.js'
 import { replaceSpecialist } from '../services/careTeam.js'
 import { notify } from '../services/notify.js'
+import { setUserStatus } from '../services/accountStatus.js'
+import { audit } from '../services/adminAudit.js'
+import { getSpecialistEarnings } from '../services/earnings.js'
 
 const router = Router()
 
@@ -42,13 +46,13 @@ const createTicketSchema = z.object({
 
 const createMessageSchema = z.object({
   message: z.string().trim().min(1, 'Message cannot be empty.').max(2000),
-  isInternal: z.coerce.boolean().optional().default(false),
+  isInternal: z.boolean().optional().default(false),
 })
 
 const updateTicketSchema = z.object({
   status: z.enum(['open', 'in_progress', 'resolved', 'closed']).optional(),
   priority: z.enum(['low', 'medium', 'high', 'urgent']).optional(),
-  assignedTo: z.coerce.number().int().positive().optional().nullable(),
+  assignedTo: z.number().int().positive().optional().nullable(),
   resolutionNote: z.string().trim().max(1000).optional().nullable(),
 })
 
@@ -59,34 +63,80 @@ const ticketActionSchema = z.object({
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
-function generateTicketNumber() {
-  const rand = Math.floor(1000 + Math.random() * 9000)
-  return `TICK-${rand}`
+/** A ticket number nobody else has: six random digits, retried if the UNIQUE index says it is taken. */
+function insertTicketWithNumber(insert) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const ticketNumber = `TICK-${randomInt(100000, 1000000)}`
+    try {
+      return db.transaction(() => insert(ticketNumber))()
+    } catch (err) {
+      if (err?.code === 'SQLITE_CONSTRAINT_UNIQUE' && /ticket_number/.test(err.message)) continue
+      throw err
+    }
+  }
+  throw new Error('Could not generate a unique ticket number')
 }
+
+/** Have these two people ever booked each other or been on the same care team? */
+function areRelated(userA, userB) {
+  const booked = db
+    .prepare(
+      `SELECT 1 FROM bookings
+       WHERE (client_id = ? AND specialist_id = ?) OR (client_id = ? AND specialist_id = ?) LIMIT 1`
+    )
+    .get(userA, userB, userB, userA)
+  if (booked) return true
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM care_team
+         WHERE (client_id = ? AND specialist_id = ?) OR (client_id = ? AND specialist_id = ?) LIMIT 1`
+      )
+      .get(userA, userB, userB, userA)
+  )
+}
+
+const badRef = (res, code, message) => res.status(400).json({ error: { code, message } })
 
 // ── User Endpoints (Clients & Specialists) ────────────────────────────────────
 
 /**
  * POST /api/support/tickets
- * Create a new ticket or incident report.
+ * Create a new ticket or incident report. A booking must be one of the reporter's own, and a
+ * target user must be someone the reporter has actually dealt with (a booking or a care team):
+ * the admin quick actions act on these ids, so they cannot be arbitrary.
  */
 router.post('/tickets', requireAuth, validate(createTicketSchema), (req, res) => {
   const reporterId = req.user.id
   const { category, priority, subject, description, bookingId, targetUserId } = req.body
 
-  let ticketNumber = generateTicketNumber()
-  // Ensure ticket number is unique
-  let attempts = 0
-  while (attempts < 5) {
-    const existing = db.prepare('SELECT id FROM support_tickets WHERE ticket_number = ?').get(ticketNumber)
-    if (!existing) break
-    ticketNumber = generateTicketNumber()
-    attempts++
+  let booking = null
+  if (bookingId) {
+    booking = db.prepare('SELECT id, client_id, specialist_id FROM bookings WHERE id = ?').get(bookingId)
+    if (!booking || (booking.client_id !== reporterId && booking.specialist_id !== reporterId)) {
+      return badRef(res, 'INVALID_BOOKING', 'That booking was not found among your sessions.')
+    }
+  }
+  if (targetUserId) {
+    if (targetUserId === reporterId) {
+      return badRef(res, 'INVALID_TARGET', 'You cannot report your own account.')
+    }
+    const target = db.prepare('SELECT id FROM users WHERE id = ?').get(targetUserId)
+    if (!target) return badRef(res, 'INVALID_TARGET', 'The person you are reporting was not found.')
+    if (booking) {
+      // With a session attached, the person reported has to be the other side of that session.
+      const other = booking.client_id === reporterId ? booking.specialist_id : booking.client_id
+      if (targetUserId !== other) {
+        return badRef(res, 'INVALID_TARGET', 'The person you are reporting is not part of that session.')
+      }
+    } else if (!areRelated(reporterId, targetUserId)) {
+      return badRef(res, 'INVALID_TARGET', 'You can only report someone you have had a session or a care team with.')
+    }
   }
 
   const now = new Date().toISOString()
 
-  const insertTicket = db.transaction(() => {
+  const ticketId = insertTicketWithNumber((ticketNumber) => {
     const info = db
       .prepare(
         `INSERT INTO support_tickets 
@@ -106,18 +156,16 @@ router.post('/tickets', requireAuth, validate(createTicketSchema), (req, res) =>
         now
       )
 
-    const ticketId = info.lastInsertRowid
+    const id = info.lastInsertRowid
 
     // Insert original description as the first message in the thread
     db.prepare(
       `INSERT INTO ticket_messages (ticket_id, sender_id, message, is_internal, created_at)
        VALUES (?, ?, ?, 0, ?)`
-    ).run(ticketId, reporterId, description, now)
+    ).run(id, reporterId, description, now)
 
-    return ticketId
+    return id
   })
-
-  const ticketId = insertTicket()
 
   const ticket = db
     .prepare(
@@ -274,6 +322,9 @@ router.post('/tickets/:id/messages', requireAuth, validate(createMessageSchema),
   })
 
   const messageId = insertMsg()
+  if (user.role === 'admin') {
+    audit(req, res, internalFlag ? 'support.note_added' : 'support.reply_sent', { type: 'ticket', id: ticketId }, { ticketNumber: ticket.ticket_number })
+  }
 
   const msgRow = db
     .prepare(
@@ -290,6 +341,14 @@ router.post('/tickets/:id/messages', requireAuth, validate(createMessageSchema),
     },
   })
 })
+
+/** The booking on a ticket must involve the reporter or the person reported. */
+function bookingBelongsToTicket(ticket) {
+  const booking = db.prepare('SELECT client_id, specialist_id FROM bookings WHERE id = ?').get(ticket.booking_id)
+  if (!booking) return false
+  const parties = [ticket.reporter_id, ticket.target_user_id].filter(Boolean)
+  return parties.includes(booking.client_id) || parties.includes(booking.specialist_id)
+}
 
 // ── Admin Endpoints ────────────────────────────────────────────────────────────
 
@@ -385,6 +444,13 @@ router.patch('/admin/tickets/:id', requireAuth, requireRole('admin'), validate(u
     return res.status(404).json({ error: { code: 'TICKET_NOT_FOUND', message: 'Ticket not found.' } })
   }
 
+  if (assignedTo) {
+    const assignee = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'admin' AND status = 'active'").get(assignedTo)
+    if (!assignee) {
+      return res.status(400).json({ error: { code: 'INVALID_ASSIGNEE', message: 'A ticket can only be assigned to an active admin.' } })
+    }
+  }
+
   const updates = []
   const params = []
 
@@ -427,6 +493,14 @@ router.patch('/admin/tickets/:id', requireAuth, requireRole('admin'), validate(u
     )
     .get(ticketId)
 
+  audit(req, res, 'support.ticket_updated', { type: 'ticket', id: ticketId }, {
+    ticketNumber: ticket.ticket_number,
+    status,
+    priority,
+    assignedTo,
+    resolutionNote: resolutionNote === undefined ? undefined : Boolean(resolutionNote),
+  })
+
   res.json({
     data: {
       ticket: toCamelCase(updated),
@@ -455,11 +529,21 @@ router.post('/admin/tickets/:id/action', requireAuth, requireRole('admin'), vali
     if (!ticket.target_user_id) {
       return res.status(400).json({ error: { code: 'NO_TARGET_USER', message: 'Ticket does not reference a target user.' } })
     }
-    db.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").run(ticket.target_user_id)
-    actionMessage = `Admin suspended target user (ID #${ticket.target_user_id}). Reason: ${reason || 'Reported misconduct'}.`
+    // Exactly what the Users screen does: no self-suspension, never the last admin, and a
+    // suspended specialist's upcoming sessions are cancelled, refunded and their clients re-matched.
+    const result = setUserStatus({ userId: ticket.target_user_id, status: 'suspended', actorId: adminId })
+    if (!result.ok) {
+      return res.status(result.status).json({ error: { code: result.code, message: result.message } })
+    }
+    actionMessage =
+      `Admin suspended ${result.user.name} (ID #${result.user.id}, ${result.user.role}). Reason: ${reason || 'Reported misconduct'}.` +
+      (result.cancelledSessions ? ` ${result.cancelledSessions} upcoming session(s) were cancelled and refunded.` : '')
   } else if (action === 'cancel_booking') {
     if (!ticket.booking_id) {
       return res.status(400).json({ error: { code: 'NO_BOOKING', message: 'Ticket does not reference a booking.' } })
+    }
+    if (!bookingBelongsToTicket(ticket)) {
+      return res.status(409).json({ error: { code: 'BOOKING_NOT_ON_TICKET', message: 'This booking does not belong to the people on this ticket.' } })
     }
     // A confirmed session is cancelled and refunded in one step; a session that already
     // happened is handled by the refund action below.
@@ -537,6 +621,8 @@ router.post('/admin/tickets/:id/action', requireAuth, requireRole('admin'), vali
       // No session attached (for example a membership problem): nothing to reverse automatically,
       // so this only flags the ticket for finance to handle by hand.
       actionMessage = `Admin flagged this ticket for a manual refund by finance. No session is attached, so no money was moved automatically. Note: ${reason || 'Refund requested'}.`
+    } else if (!bookingBelongsToTicket(ticket)) {
+      return res.status(409).json({ error: { code: 'BOOKING_NOT_ON_TICKET', message: 'This booking does not belong to the people on this ticket.' } })
     } else {
       const refund = db.transaction(() => {
         const result = refundBooking(ticket.booking_id)
@@ -554,6 +640,13 @@ router.post('/admin/tickets/:id/action', requireAuth, requireRole('admin'), vali
       actionMessage = refund.creditReturned
         ? `Admin refunded the disputed session (ID #${ticket.booking_id}) by returning the package credit. Note: ${reason || 'Disputed session refund'}.`
         : `Admin refunded ${refund.amountEgp} EGP for disputed session (ID #${ticket.booking_id}). Note: ${reason || 'Disputed session refund'}.`
+      // If the specialist was already paid for this session, the refund leaves them with a debit
+      // that earnings.js carries over (netted against their next earnings, never paid twice).
+      const specialistId = db.prepare('SELECT specialist_id FROM bookings WHERE id = ?').get(ticket.booking_id)?.specialist_id
+      const debit = specialistId ? getSpecialistEarnings(specialistId).debit : 0
+      if (debit > 0) {
+        actionMessage += ` The specialist had already been paid for it: ${debit} EGP is carried over as a debit against their next earnings.`
+      }
     }
   }
 
@@ -563,10 +656,19 @@ router.post('/admin/tickets/:id/action', requireAuth, requireRole('admin'), vali
      VALUES (?, ?, ?, 1, ?)`
   ).run(ticketId, adminId, actionMessage, now)
 
-  // Update ticket status (an upheld complaint is already resolved above)
+  // A quick action moves a NEW ticket to in_progress. A resolved or closed ticket stays as it was
+  // (an upheld complaint is already resolved above).
   if (action !== 'reassign_specialist') {
-    db.prepare("UPDATE support_tickets SET status = 'in_progress', updated_at = ? WHERE id = ?").run(now, ticketId)
+    db.prepare("UPDATE support_tickets SET status = CASE WHEN status = 'open' THEN 'in_progress' ELSE status END, updated_at = ? WHERE id = ?").run(now, ticketId)
   }
+
+  audit(req, res, `support.action_${action}`, { type: 'ticket', id: ticketId }, {
+    ticketNumber: ticket.ticket_number,
+    bookingId: ticket.booking_id,
+    targetUserId: ticket.target_user_id,
+    reason: reason || null,
+    result: actionMessage,
+  })
 
   res.json({
     data: {

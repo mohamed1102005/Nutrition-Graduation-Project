@@ -159,7 +159,7 @@ export default function Users() {
       setMsgBad(false)
       loadUsers()
     } catch (err: any) {
-      setCreateError(err.message || 'Failed to create user.')
+      setCreateError(err.message || t('wpe.create_user_failed', 'Failed to create user.'))
     } finally {
       setCreating(false)
     }
@@ -207,7 +207,7 @@ export default function Users() {
     <div>
       <PageHead
         title={t('users.title', 'Users')}
-        sub={t('users.sub', `${rows.length} accounts`).replace('{n}', String(rows.length))}
+        sub={t('wpe.users_sub', '{n} accounts').replace('{n}', String(rows.length))}
         action={
           <Btn onClick={() => setCreateOpen(true)} className="flex items-center gap-2">
             <UserPlus size={18} aria-hidden /> {t('users.add_user', 'Add user')}
@@ -285,7 +285,7 @@ export default function Users() {
                       '',
                     ].map((h, i) => (
                       <th key={i} scope="col" className="px-5 py-3 font-semibold">
-                        {h || <span className="sr-only">Actions</span>}
+                        {h || <span className="sr-only">{t('wpe.th_action', 'Action')}</span>}
                       </th>
                     ))}
                   </tr>

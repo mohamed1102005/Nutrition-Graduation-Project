@@ -534,8 +534,11 @@ Authorization: Bearer {{loginAdmin.response.body.data.token}}
 Content-Type: application/json
 
 {
-  "status": "approved"
+  "status": "approved",
+  "reviewedDocuments": ["yasmin_pt_licence.pdf"]
 }
+# Approval must list every submitted document. With none submitted send "acknowledgeNoDocuments": true.
+# Rejecting needs "reason" (5+ chars); the specialist reads it at GET /api/specialist-application.
 
 
 
@@ -648,3 +651,39 @@ Authorization: Bearer {{loginOrgAdmin.response.body.data.token}}
 # PATCH /specialist/bookings/:id/no-show  409 TOO_EARLY before start+15 min, 409 CLIENT_JOINED if the client entered the room.
 # POST /specialist/schedule/slots  startsAt snaps to the 30-minute Cairo grid; 409 SLOT_OVERLAP on overlap.
 # GET /specialist/clients/:id  internal notes (visible_to_client = 0) are returned to their author only.
+### WP-E: admin / finance / support changes
+
+### Reveal an applicant's full national and syndicate IDs (lists show them masked; each reveal is audited)
+GET {{baseUrl}}/api/admin/specialists/9/identifiers
+Authorization: Bearer {{loginAdmin.response.body.data.token}}
+
+### Audit trail of staff actions (admin only). ?limit=&offset=&action=prefix&q=
+GET {{baseUrl}}/api/admin/audit?limit=50
+Authorization: Bearer {{loginAdmin.response.body.data.token}}
+
+### Specialist: read own application (approvalStatus, rejectionReason, documents, needsRate)
+GET {{baseUrl}}/api/specialist-application
+Authorization: Bearer {{specialistToken}}
+
+### Specialist: send a rejected application back to pending
+POST {{baseUrl}}/api/specialist-application/resubmit
+Authorization: Bearer {{specialistToken}}
+
+### Finance: settle a payout. expectedAmount is what the officer saw; 409 AMOUNT_CHANGED if the balance moved.
+### reference is optional (3-60 chars, letters/digits . _ / - space) and must be unique (409 REFERENCE_IN_USE).
+POST {{baseUrl}}/api/finance/payouts/settle
+Authorization: Bearer {{loginFinance.response.body.data.token}}
+Content-Type: application/json
+
+{ "specialistId": 11, "expectedAmount": 1200, "reference": "BANK-1234" }
+
+### Finance: paged ledger (SQL filters). pageSize max 1000.
+GET {{baseUrl}}/api/finance/transactions?type=session&method=card&q=sara&page=1&pageSize=50
+Authorization: Bearer {{loginFinance.response.body.data.token}}
+
+### Finance: mark an org invoice paid (records the actor and reference; reference optional)
+PATCH {{baseUrl}}/api/finance/org-invoices/1/pay
+Authorization: Bearer {{loginFinance.response.body.data.token}}
+Content-Type: application/json
+
+{ "reference": "BANK-7788" }

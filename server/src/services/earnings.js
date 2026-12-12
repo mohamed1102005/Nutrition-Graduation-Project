@@ -10,6 +10,10 @@
 //   * Gross = session price, commission = platform cut, net = what the specialist keeps.
 //     The split is snapshotted on the booking; older rows fall back to the default rate.
 //   * Owed = net earned - net already paid out (never below 0).
+//   * Debit = the opposite: paid out more than is now earned. This happens when a session that
+//     was already included in a payout is refunded afterwards (it stops being earned). The
+//     debit is carried over: it is netted against the specialist's next earnings, so the
+//     platform never pays the same session twice and the books show what is to be recovered.
 
 import db from '../db/connection.js'
 import { PLATFORM_COMMISSION } from './payments.js'
@@ -67,6 +71,7 @@ export function getSpecialistEarnings(specialistId) {
     net: earned.net,
     paid: paid.total,
     owed: Math.max(0, earned.net - paid.total),
+    debit: Math.max(0, paid.total - earned.net),
     firstDay: earned.first_day,
     lastPaidEnd: paid.last_end,
     lastPaidAt: paid.last_paid_at,
@@ -195,5 +200,22 @@ export function getPlatformEarnings() {
     )
     .get().total
 
-  return { ...earned, paid, owed }
+  // The mirror image: payouts that are no longer covered by earned sessions (see "Debit" above).
+  const debit = db
+    .prepare(
+      `SELECT COALESCE(SUM(MAX(0, COALESCE(p.paid, 0) - e.net)), 0) AS total
+       FROM (
+         SELECT sp.user_id AS specialist_id, COALESCE(SUM(${NET}), 0) AS net
+         FROM specialists sp
+         LEFT JOIN bookings b ON b.specialist_id = sp.user_id AND ${EARNED}
+         WHERE sp.organization_id IS NULL
+         GROUP BY sp.user_id
+       ) e
+       JOIN (
+         SELECT specialist_id, SUM(net_payout_egp) AS paid FROM payouts WHERE status = 'paid' GROUP BY specialist_id
+       ) p ON p.specialist_id = e.specialist_id`
+    )
+    .get().total
+
+  return { ...earned, paid, owed, debit }
 }

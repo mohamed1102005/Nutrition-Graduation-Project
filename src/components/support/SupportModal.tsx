@@ -160,7 +160,7 @@ export function SupportModal({
         setSuccessMsg(null)
       }, 1500)
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to submit ticket.')
+      setErrorMsg(err?.message || t('wpe.ticket_failed', 'Failed to submit ticket.'))
     } finally {
       setSubmitting(false)
     }

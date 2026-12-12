@@ -5,10 +5,12 @@ import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
 
 export default function FinancePayouts() {
-  const { t, lang } = useLanguage()
+  const { t } = useLanguage()
   const [state, setState] = useState<DemoState>('loading')
   const [specialists, setSpecialists] = useState<any[]>([])
   const [history, setHistory] = useState<any[]>([])
+  // The commission rate comes from the server (one source of truth), never typed into the page.
+  const [rate, setRate] = useState<number | null>(null)
   const [selectedSpecialist, setSelectedSpecialist] = useState<any | null>(null)
   const [payoutRef, setPayoutRef] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -20,6 +22,7 @@ export default function FinancePayouts() {
       .then((res) => {
         setSpecialists(res.specialists || [])
         setHistory(res.history || [])
+        setRate(typeof res.commissionRate === 'number' ? res.commissionRate : null)
         setState('loaded')
       })
       .catch((err) => {
@@ -36,23 +39,37 @@ export default function FinancePayouts() {
     .filter((h) => h.status === 'paid')
     .reduce((sum, h) => sum + (h.net_payout_egp || 0), 0)
 
+  const typeLabel = (type: string) =>
+    type === 'trainer' ? t('users.type_trainer', 'Personal trainer (Move)')
+    : type === 'nutritionist' ? t('users.type_nutritionist', 'Dietitian (Eat)')
+    : type === 'physical_therapist' ? t('users.type_pt', 'Physical therapist (Recover)')
+    : type
+  const pct = rate == null ? '—' : `${Math.round(rate * 100)}%`
+  const totalDebit = specialists.reduce((sum, s) => sum + (s.debitAmount || 0), 0)
   const totalPending = specialists.reduce((sum, s) => sum + (s.pendingAmount || 0), 0)
 
   const handleSettle = async () => {
     if (!selectedSpecialist) return
     setIsSubmitting(true)
     try {
-      // The server works out the amount owed; we only say who to pay.
+      // The server works out the amount owed. We send what we SHOWED so it can refuse (409)
+      // if the balance moved since this screen was loaded.
       await api.settleFinancePayout({
         specialistId: selectedSpecialist.id,
+        expectedAmount: selectedSpecialist.pendingAmount ?? 0,
         reference: payoutRef.trim() || undefined,
       })
-      setToastMsg(`Disbursement settled for ${selectedSpecialist.name}`)
+      setToastMsg(t('wpe.payout_settled', 'Disbursement settled for {name}').replace('{name}', selectedSpecialist.name))
       setSelectedSpecialist(null)
       setPayoutRef('')
       loadData()
     } catch (err: any) {
-      setToastMsg(err?.message || 'Could not settle this payout.')
+      setToastMsg(err?.message || t('wpe.payout_failed', 'Could not settle this payout.'))
+      if (err?.code === 'AMOUNT_CHANGED' || err?.code === 'NOTHING_TO_SETTLE') {
+        // Show the fresh balance and let the officer confirm again.
+        setSelectedSpecialist(null)
+        loadData()
+      }
     } finally {
       setIsSubmitting(false)
       setTimeout(() => setToastMsg(''), 4000)
@@ -63,7 +80,7 @@ export default function FinancePayouts() {
     <div>
       <PageHead
         title={t('finance.payouts_title', 'Specialist Payouts')}
-        sub={t('finance.payouts_sub', 'Manage provider compensation, platform fee deductions (20%), and disbursements.')}
+        sub={t('wpe.payouts_sub', 'Manage provider compensation, platform fee deductions and disbursements.')}
       />
 
       {toastMsg && (
@@ -92,9 +109,9 @@ export default function FinancePayouts() {
         </div>
 
         <div className="bg-paper border border-line rounded-2xl p-5 sm:p-6">
-          <p className="label text-ink-2">{t('finance.platform_cut', 'Platform Fee (20%)')}</p>
+          <p className="label text-ink-2">{t('wpe.platform_fee', 'Platform fee')}</p>
           <p className="num text-[36px] sm:text-[40px] leading-none mt-2">
-            20% <span className="text-[14px] font-normal font-sans text-ink-2">{lang === 'ar' ? 'عمولة المنصة' : 'Commission'}</span>
+            {pct} <span className="text-[14px] font-normal font-sans text-ink-2">{t('wpe.commission', 'Commission')}</span>
           </p>
           <p className="text-[12px] text-ink-2 mt-2">{t('finance.platform_cut_sub', 'Retained technology & clinical coordination fee')}</p>
         </div>
@@ -109,28 +126,29 @@ export default function FinancePayouts() {
             <Skeleton className="h-64" />
           </div>
         }
-        empty={<Card className="p-8 text-center text-ink-2">No specialist accounts found.</Card>}
+        empty={<Card className="p-8 text-center text-ink-2">{t('wpe.no_specialists', 'No specialist accounts found.')}</Card>}
       >
         {/* Specialists Payout Table */}
         <Card className="mb-8 overflow-x-auto">
           <div className="p-5 border-b border-line flex justify-between items-center">
             <div>
-              <p className="font-bold text-[18px]">Provider Earnings & Payout Status</p>
-              <p className="text-[13px] text-ink-2">Calculated from verified completed sessions</p>
+              <p className="font-bold text-[18px]">{t('wpe.provider_earnings', 'Provider Earnings & Payout Status')}</p>
+              <p className="text-[13px] text-ink-2">{t('wpe.provider_earnings_sub', 'Calculated from verified completed sessions')}</p>
+              {totalDebit > 0 && <p className="text-[13px] text-warn font-semibold mt-1">{t('wpe.debit_note', 'Refunded sessions that were already paid out: {n} EGP is netted against the next earnings.').replace('{n}', totalDebit.toLocaleString('en-US'))}</p>}
             </div>
           </div>
 
           <table className="w-full text-left text-[14px]">
             <thead className="bg-paper border-b border-line text-[12px] text-ink-2">
               <tr>
-                <th className="py-3 px-5 font-semibold">Specialist</th>
-                <th className="py-3 px-5 font-semibold">Role</th>
-                <th className="py-3 px-5 font-semibold">Sessions</th>
-                <th className="py-3 px-5 font-semibold">Gross Earned</th>
-                <th className="py-3 px-5 font-semibold">Platform Cut (20%)</th>
-                <th className="py-3 px-5 font-semibold">Net Payable (80%)</th>
-                <th className="py-3 px-5 font-semibold">Pending</th>
-                <th className="py-3 px-5 font-semibold text-right">Action</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_specialist', 'Specialist')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_role', 'Role')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_sessions', 'Sessions')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_gross', 'Gross Earned')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_cut', 'Platform Cut ({pct})').replace('{pct}', pct)}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_net', 'Net Payable')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_pending', 'Pending')}</th>
+                <th className="py-3 px-5 font-semibold text-end">{t('wpe.th_action', 'Action')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -139,9 +157,14 @@ export default function FinancePayouts() {
                   <td className="py-3.5 px-5">
                     <p className="font-semibold text-ink">{sp.name}</p>
                     <p className="text-[12px] text-ink-2">{sp.email}</p>
+                    {sp.approvalStatus !== 'approved' && (
+                      <span className="inline-block mt-1 text-[11px] font-bold px-2 py-0.5 rounded bg-warn-tint text-warn">
+                        {sp.approvalStatus === 'rejected' ? t('wpe.status_rejected', 'Rejected') : t('wpe.status_pending_approval', 'Not approved')}
+                      </span>
+                    )}
                   </td>
                   <td className="py-3.5 px-5 capitalize text-ink-2">
-                    {sp.type.replace('_', ' ')}
+                    {typeLabel(sp.type)}
                   </td>
                   <td className="py-3.5 px-5 font-semibold">
                     {sp.completedSessions}
@@ -160,22 +183,27 @@ export default function FinancePayouts() {
                       <span className="font-bold text-recover">
                         {(sp.pendingAmount ?? 0).toLocaleString('en-US')} EGP
                       </span>
+                    ) : (sp.debitAmount ?? 0) > 0 ? (
+                      <span className="text-[12px] font-semibold text-warn bg-warn-tint px-2 py-0.5 rounded">
+                        {t('wpe.debit_label', 'Debit {n} EGP').replace('{n}', (sp.debitAmount ?? 0).toLocaleString('en-US'))}
+                      </span>
                     ) : (
                       <span className="text-[12px] font-semibold text-ok bg-ok-tint px-2 py-0.5 rounded">
-                        Settled
+                        {t('wpe.settled', 'Settled')}
                       </span>
                     )}
                   </td>
-                  <td className="py-3.5 px-5 text-right">
+                  <td className="py-3.5 px-5 text-end">
                     <Btn
                       variant={sp.pendingAmount > 0 ? 'primary' : 'secondary'}
                       className="text-[13px] py-1.5 px-3 min-h-9"
+                      disabled={!(sp.pendingAmount > 0)}
                       onClick={() => {
                         setSelectedSpecialist(sp)
-                        setPayoutRef(`PAY-${sp.name.split(/\s+/)[0]?.toUpperCase()}-${Date.now().toString().slice(-4)}`)
+                        setPayoutRef('')
                       }}
                     >
-                      Settle payout
+                      {t('wpe.settle_payout', 'Settle payout')}
                     </Btn>
                   </td>
                 </tr>
@@ -187,20 +215,20 @@ export default function FinancePayouts() {
         {/* Historical Disbursements Table */}
         <Card className="overflow-x-auto">
           <div className="p-5 border-b border-line">
-            <p className="font-bold text-[18px]">Settled Disbursement History</p>
-            <p className="text-[13px] text-ink-2">Historical bank / wallet transfers approved by Finance</p>
+            <p className="font-bold text-[18px]">{t('wpe.history_title', 'Settled Disbursement History')}</p>
+            <p className="text-[13px] text-ink-2">{t('wpe.history_sub', 'Historical bank / wallet transfers approved by Finance')}</p>
           </div>
 
           <table className="w-full text-left text-[14px]">
             <thead className="bg-paper border-b border-line text-[12px] text-ink-2">
               <tr>
-                <th className="py-3 px-5 font-semibold">Reference</th>
-                <th className="py-3 px-5 font-semibold">Provider</th>
-                <th className="py-3 px-5 font-semibold">Gross</th>
-                <th className="py-3 px-5 font-semibold">Platform Fee</th>
-                <th className="py-3 px-5 font-semibold">Disbursed (Net)</th>
-                <th className="py-3 px-5 font-semibold">Status</th>
-                <th className="py-3 px-5 font-semibold">Settled Date</th>
+                <th className="py-3 px-5 font-semibold">{t('finance.th_ref', 'Reference')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_provider', 'Provider')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_gross_short', 'Gross')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_fee', 'Platform Fee')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_disbursed', 'Disbursed (Net)')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_status', 'Status')}</th>
+                <th className="py-3 px-5 font-semibold">{t('wpe.th_settled_date', 'Settled Date')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -223,7 +251,7 @@ export default function FinancePayouts() {
                   </td>
                   <td className="py-3.5 px-5">
                     <span className={`px-2 py-0.5 rounded text-[12px] font-bold ${h.status === 'paid' ? 'bg-ok-tint text-ok' : 'bg-sand text-ink'}`}>
-                      {h.status === 'paid' ? 'Paid' : 'Pending'}
+                      {h.status === 'paid' ? t('wpe.paid', 'Paid') : t('wpe.pending', 'Pending')}
                     </span>
                   </td>
                   <td className="py-3.5 px-5 text-ink-2 text-[13px]">
@@ -247,7 +275,7 @@ export default function FinancePayouts() {
             <p className="text-[14px] text-ink-2">
               {t('finance.settle_desc', 'Transfer settlement for {name} ({type}).')
                 .replace('{name}', selectedSpecialist.name)
-                .replace('{type}', selectedSpecialist.type.replace('_', ' '))}
+                .replace('{type}', typeLabel(selectedSpecialist.type))}
             </p>
 
             <div className="bg-paper p-4 rounded-xl space-y-2 text-[14px]">
@@ -260,13 +288,13 @@ export default function FinancePayouts() {
                 <span className="font-bold">{(selectedSpecialist.grossEarned ?? 0).toLocaleString('en-US')} EGP</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-ink-2">{t('finance.settle_platform_cut', 'Platform Cut (20%):')}</span>
+                <span className="text-ink-2">{t('wpe.settle_platform_cut', 'Platform Cut ({pct}):').replace('{pct}', pct)}</span>
                 <span className="font-bold text-ink-2">-{(selectedSpecialist.platformFee ?? 0).toLocaleString('en-US')} EGP</span>
               </div>
               <div className="pt-2 border-t border-line flex justify-between text-[16px]">
                 <span className="font-bold">{t('finance.net_payout', 'Net Payout to Specialist:')}</span>
                 <span className="font-bold text-recover">
-                  {((selectedSpecialist.pendingAmount > 0 ? selectedSpecialist.pendingAmount : selectedSpecialist.netOwed) ?? 0).toLocaleString('en-US')} EGP
+                  {(selectedSpecialist.pendingAmount ?? 0).toLocaleString('en-US')} EGP
                 </span>
               </div>
             </div>
@@ -277,7 +305,8 @@ export default function FinancePayouts() {
             >
               <input
                 className={inputCls}
-                placeholder={t('finance.settle_ref_ph', 'PAY-REF-XXXX')}
+                maxLength={60}
+                placeholder={t('wpe.settle_ref_ph', 'Optional: generated if left empty')}
                 value={payoutRef}
                 onChange={(e) => setPayoutRef(e.target.value)}
               />
@@ -287,7 +316,7 @@ export default function FinancePayouts() {
               <Btn variant="secondary" onClick={() => setSelectedSpecialist(null)}>
                 {t('common.cancel', 'Cancel')}
               </Btn>
-              <Btn onClick={handleSettle} disabled={isSubmitting}>
+              <Btn onClick={handleSettle} disabled={isSubmitting || !(selectedSpecialist.pendingAmount > 0)}>
                 {isSubmitting ? t('common.processing', 'Processing...') : t('finance.confirm_paid_btn', 'Confirm & Mark as Paid')}
               </Btn>
             </div>
