@@ -492,6 +492,19 @@ export function computeStockMetricsAsOf(db, scope, cutoffDate) {
 }
 
 /**
+ * Applies the MIN_COHORT rule to a funnel. Fewer than MIN_COHORT joiners: nothing is shown.
+ * Otherwise a later stage with 1..MIN_COHORT-1 people is hidden too, since "1 onboarded of 12"
+ * singles somebody out. A true zero is kept.
+ */
+export function suppressFunnel(f) {
+  const hidden = { joined: null, onboarded: null, assigned: null, active: null, suppressed: true }
+  if (f.joined < MIN_COHORT) return hidden
+  const small = (n) => (n > 0 && n < MIN_COHORT ? null : n)
+  const out = { joined: f.joined, onboarded: small(f.onboarded), assigned: small(f.assigned), active: small(f.active) }
+  return { ...out, suppressed: Object.values(out).some((v) => v === null) }
+}
+
+/**
  * Computes cohort funnel for members who joined within [from, to].
  * Stages: Joined -> Onboarded -> Assigned -> Active
  */
@@ -862,8 +875,8 @@ export function getAnalytics(scope = { type: 'all' }, rangeParams = {}, customDb
       ? withDelta(currStock.seatUtilization, prevStock.seatUtilization, { unit: '%' })
       : null
 
-  // 5. Funnel
-  const funnel = computeCohortFunnel(db, memberIds, from, to)
+  // 5. Funnel (suppressed: a cohort of one or two joiners is a description of one or two people)
+  const funnel = suppressFunnel(computeCohortFunnel(db, memberIds, from, to))
 
   // 6. KPIs Collection
   const kpis = [

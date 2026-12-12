@@ -157,7 +157,8 @@ async function run() {
     assert.ok(member1InList.assignedSpecialists.length > 0, 'member1 must have active assigned specialists')
     const assignedTarek = member1InList.assignedSpecialists.find((s) => s.specialistId === tarekId)
     assert.ok(assignedTarek, 'Tarek must be assigned to member1')
-    assert.strictEqual(assignedTarek.field, 'Move', 'Trainer type must derive to field Move')
+    assert.strictEqual(assignedTarek.field, undefined, 'Members list must not reveal the care field of a named member')
+    assert.strictEqual(assignedTarek.type, undefined, 'Members list must not reveal the specialist type of a named member')
 
     // Test ?q= filter
     const searchRes = await fetch(`${baseUrl}/org/members?q=member10`, {
@@ -197,7 +198,7 @@ async function run() {
       body: JSON.stringify({
         name: 'Dr. Nadia Nutritionist',
         email: newSpecialistEmail,
-        password: 'Password123!',
+        password: 'Password123!', // ignored: the server makes the password
         type: 'nutritionist',
         bio: 'Clinical nutrition specialist for endurance and corporate athletes.',
         credentials: 'MSc Clinical Nutrition, Cairo University',
@@ -214,6 +215,9 @@ async function run() {
     assert.strictEqual(createSpData.data.specialist.password_hash, undefined, 'Password hash must not be returned')
 
     const newSpId = createSpData.data.specialist.specialistId
+    const newSpTemp = createSpData.data.temporaryPassword
+    assert.ok(newSpTemp && newSpTemp !== 'Password123!', 'Server returns its own one-time temporary password')
+    assert.strictEqual(db.prepare('SELECT must_change_password AS m FROM users WHERE id = ?').get(newSpId).m, 1)
 
     // Verify DB: auto-approved and rate_egp is 0
     const spRow = db.prepare('SELECT * FROM specialists WHERE user_id = ?').get(newSpId)
@@ -229,7 +233,7 @@ async function run() {
     const spLoginRes = await fetch(`${baseUrl}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: newSpecialistEmail, password: 'Password123!' }),
+      body: JSON.stringify({ email: newSpecialistEmail, password: newSpTemp }),
     })
     assert.strictEqual(spLoginRes.status, 200, 'Newly created specialist must be able to log in')
     const spLoginData = await spLoginRes.json()
@@ -240,6 +244,8 @@ async function run() {
     // -------------------------------------------------------------
     // 5. POST /api/org/assignments
     // -------------------------------------------------------------
+    // The specialist has now chosen their own password at first login (the forced-change flow).
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(newSpId)
     // Assign Nadia (Eat) to member1 (who currently has Move and Recover)
     const assignNadiaRes = await fetch(`${baseUrl}/org/assignments`, {
       method: 'POST',
@@ -277,6 +283,7 @@ async function run() {
     })
     const secondNutrData = await secondNutrRes.json()
     const secondNutrId = secondNutrData.data.specialist.specialistId
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(secondNutrId)
 
     // Attempting to assign second nutritionist to member1 (who already has Nadia active) must 409
     const conflictAssignRes = await fetch(`${baseUrl}/org/assignments`, {
@@ -366,14 +373,16 @@ async function run() {
     assert.strictEqual(typeof statsData.data.seatsUsed, 'number')
     assert.strictEqual(typeof statsData.data.seatLimit, 'number')
     assert.strictEqual(typeof statsData.data.seatsRemaining, 'number')
-    assert.strictEqual(typeof statsData.data.membersWithAssignment, 'number')
-    assert.strictEqual(typeof statsData.data.membersWithoutAssignment, 'number')
-    assert.strictEqual(typeof statsData.data.activeMembersLast7Days, 'number')
-    assert.strictEqual(typeof statsData.data.plansUpdatedLast7Days, 'number')
+    // Behaviour counts are numbers, or null when 1 to 4 people would be pointed at (MIN_COHORT).
+    const countOrHidden = (v) => assert.ok(v === null || (typeof v === 'number' && (v === 0 || v >= 5)), `count ${v}`)
+    countOrHidden(statsData.data.membersWithAssignment)
+    countOrHidden(statsData.data.membersWithoutAssignment)
+    countOrHidden(statsData.data.activeMembersLast7Days)
+    countOrHidden(statsData.data.plansUpdatedLast7Days)
     assert.ok(statsData.data.assignmentsByField, 'assignmentsByField must exist')
-    assert.strictEqual(typeof statsData.data.assignmentsByField.move, 'number')
-    assert.strictEqual(typeof statsData.data.assignmentsByField.eat, 'number')
-    assert.strictEqual(typeof statsData.data.assignmentsByField.recover, 'number')
+    countOrHidden(statsData.data.assignmentsByField.move)
+    countOrHidden(statsData.data.assignmentsByField.eat)
+    countOrHidden(statsData.data.assignmentsByField.recover)
     ok('GET /api/org/stats returns aggregate metrics without health/clinical content')
 
     // -------------------------------------------------------------
@@ -395,6 +404,8 @@ async function run() {
     const org2Data = await org2Res.json()
     const org2Token = org2Data.data.token
     const org2Id = org2Data.data.organization.id
+    // A self-registered organization is pending until the platform approves it.
+    db.prepare("UPDATE organizations SET approval_status = 'approved' WHERE id = ?").run(org2Id)
 
     // Org 2 creates a member
     const org2MemberRes = await fetch(`${baseUrl}/auth/join`, {
@@ -423,6 +434,7 @@ async function run() {
     })
     const org2SpData = await org2SpRes.json()
     const org2SpId = org2SpData.data.specialist.specialistId
+    db.prepare('UPDATE users SET must_change_password = 0 WHERE id = ?').run(org2SpId)
 
     // A. Org 2 admin attempting to assign member of Apex to specialist of Org 2 -> 404
     const tamperAssign1 = await fetch(`${baseUrl}/org/assignments`, {
