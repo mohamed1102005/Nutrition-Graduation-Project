@@ -302,11 +302,11 @@ async function run() {
     const newPlan = updatePlanJson.data.plan
     assert.strictEqual(newPlan.status, 'active')
     assert.strictEqual(newPlan.items.length, 2)
-    assert.notStrictEqual(newPlan.id, prevActiveRecover.id)
+    assert.strictEqual(newPlan.id, prevActiveRecover.id, 'Publishing edits the live plan in place')
 
     // Check that previous plan is now archived in DB
     const oldPlanStatus = db.prepare(`SELECT status FROM plans WHERE id = ?`).get(prevActiveRecover.id)
-    assert.strictEqual(oldPlanStatus.status, 'archived', 'Old active plan must be archived')
+    assert.strictEqual(oldPlanStatus.status, 'active', 'The edited plan stays the active one')
 
     // Verify exactly ONE active recover plan exists for Sara
     const activeCount = db

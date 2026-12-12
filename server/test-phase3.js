@@ -49,7 +49,8 @@ async function run() {
     const omarToken = loginOmar.data.token
 
     // 1. List specialists (only approved)
-    const specRes = await fetch(`${baseUrl}/specialists`)
+    // The directory needs a signed-in account (no browsable marketplace).
+    const specRes = await fetch(`${baseUrl}/specialists`, { headers: { Authorization: `Bearer ${saraToken}` } })
     const specJson = await specRes.json()
     assert.strictEqual(specRes.status, 200)
     assert.strictEqual(specJson.data.specialists.length, 6, 'Should list 6 approved specialists')
@@ -58,20 +59,20 @@ async function run() {
     ok('Specialists list returns all 6 approved specialists (excludes pending)')
 
     // 2. Filter specialists by type
-    const moveRes = await (await fetch(`${baseUrl}/specialists?type=move`)).json()
+    const moveRes = await (await fetch(`${baseUrl}/specialists?type=move`, { headers: { Authorization: `Bearer ${saraToken}` } })).json()
     assert.ok(moveRes.data.specialists.every((s) => s.type === 'trainer'))
     ok('Filter by type=move returns only trainers')
 
-    const eatRes = await (await fetch(`${baseUrl}/specialists?type=eat`)).json()
+    const eatRes = await (await fetch(`${baseUrl}/specialists?type=eat`, { headers: { Authorization: `Bearer ${saraToken}` } })).json()
     assert.ok(eatRes.data.specialists.every((s) => s.type === 'nutritionist'))
     ok('Filter by type=eat returns only nutritionists')
 
-    const recoverRes = await (await fetch(`${baseUrl}/specialists?type=recover`)).json()
+    const recoverRes = await (await fetch(`${baseUrl}/specialists?type=recover`, { headers: { Authorization: `Bearer ${saraToken}` } })).json()
     assert.ok(recoverRes.data.specialists.every((s) => s.type === 'physical_therapist'))
     ok('Filter by type=recover returns only physical therapists')
 
     // 3. Search specialists by query
-    const searchRes = await (await fetch(`${baseUrl}/specialists?q=Mona`)).json()
+    const searchRes = await (await fetch(`${baseUrl}/specialists?q=Mona`, { headers: { Authorization: `Bearer ${saraToken}` } })).json()
     assert.strictEqual(searchRes.data.specialists.length, 1)
     assert.ok(searchRes.data.specialists[0].name.includes('Mona'))
     const monaId = searchRes.data.specialists[0].id

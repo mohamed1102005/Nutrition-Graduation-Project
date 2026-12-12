@@ -54,7 +54,14 @@ async function run() {
     const monaId = monaRow.user_id
 
     // 1. Org specialist hidden from public directory
-    const dirRes = await fetch(`${baseUrl}/specialists`)
+    const saraLogin = await (
+      await fetch(`${baseUrl}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'sara@demo.com', password: 'demo1234' }),
+      })
+    ).json()
+    const dirRes = await fetch(`${baseUrl}/specialists`, { headers: { Authorization: `Bearer ${saraLogin.data.token}` } })
     const dirData = await dirRes.json()
     assert.strictEqual(dirRes.status, 200)
     const hasOrgSpec = dirData.data.specialists.some((s) => s.id === tarekId)

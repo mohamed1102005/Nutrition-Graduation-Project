@@ -21,6 +21,7 @@ import { PLATFORM_COMMISSION, cancelBookingWithRefund } from '../services/paymen
 import { recordBlockedSlot, clearBlockedSlot } from '../services/slots.js'
 import { getSpecialistEarnings, listSpecialistSessions, weeklyNetSeries } from '../services/earnings.js'
 import { markEarned } from '../services/bookingLifecycle.js'
+import '../services/sessionRoom.js' // makes sure the session_presence table exists (read below)
 
 const router = Router()
 
@@ -311,17 +312,19 @@ router.get('/clients/:clientId', (req, res) => {
     .get(clientId)
   const safeLimit = limitRow?.safe_limit ?? 4
 
-  // Notes
+  // Notes. A note marked visible to the client is shared with the whole care team (it is the
+  // team's common channel). An internal note is private to its author: other specialists on the
+  // team, and whoever is on it later, never read it.
   const notes = db
     .prepare(
       `SELECT n.id, n.client_id, n.author_id, n.body, n.visible_to_client, n.created_at,
               u.name AS author_name, u.role AS author_role
        FROM notes n
        JOIN users u ON u.id = n.author_id
-       WHERE n.client_id = ?
+       WHERE n.client_id = ? AND (n.visible_to_client = 1 OR n.author_id = ?)
        ORDER BY n.created_at DESC`
     )
-    .all(clientId)
+    .all(clientId, specialistId)
 
   res.json({
     data: {
@@ -364,6 +367,7 @@ router.get('/clients/:clientId', (req, res) => {
 })
 
 const planItemSchema = z.object({
+  id: z.number().int().optional().nullable(), // an existing item of this plan: it is updated in place
   dayOfWeek: z.number().int().min(1).max(7),
   position: z.number().int().optional().default(0),
   timeOfDay: z.string().optional().nullable(),
@@ -438,7 +442,19 @@ router.put('/clients/:clientId/plans/:service', validate(putPlanSchema), (req, r
     })
   }
 
-  const { title, summary, status, planId, items } = req.body
+  const { title, summary, status, items } = req.body
+  let { planId } = req.body
+  // Only a physical therapist on this client's care team (checked above) can clear an exercise.
+  // For everyone else the value is ignored: an existing clearance stays as it was.
+  const isPT = specialist?.type === 'physical_therapist'
+
+  // Saving without a plan id still edits the live plan instead of replacing it, so the client's
+  // check-offs (they point at item ids) survive.
+  if (!planId && status === 'active') {
+    planId = db
+      .prepare(`SELECT id FROM plans WHERE client_id = ? AND service = ? AND status = 'active' ORDER BY id DESC LIMIT 1`)
+      .get(clientId, service)?.id
+  }
 
   // 3. Database transaction: Archive old active plan (if activating) and update/insert new plan items
   const executePlanUpdate = db.transaction(() => {
@@ -492,8 +508,18 @@ router.put('/clients/:clientId/plans/:service', validate(putPlanSchema), (req, r
       targetPlanId = info.lastInsertRowid
     }
 
-    // Replace items
-    db.prepare(`DELETE FROM plan_items WHERE plan_id = ?`).run(targetPlanId)
+    // Sync items: ones sent with their id are updated in place, new ones inserted, missing ones removed.
+    const current = new Map(
+      db.prepare(`SELECT id, title, pt_cleared FROM plan_items WHERE plan_id = ?`).all(targetPlanId).map((r) => [r.id, r])
+    )
+    const keep = new Set()
+    const updateItem = db.prepare(
+      `UPDATE plan_items SET
+         day_of_week = ?, position = ?, time_of_day = ?, title = ?, instructions = ?,
+         sets = ?, reps = ?, tempo = ?, rest_sec = ?, duration_min = ?, pain_limit = ?, pt_cleared = ?, safety_note = ?,
+         meal_type = ?, kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?
+       WHERE id = ? AND plan_id = ?`
+    )
 
     const insertItem = db.prepare(
       `INSERT INTO plan_items
@@ -504,7 +530,21 @@ router.put('/clients/:clientId/plans/:service', validate(putPlanSchema), (req, r
     )
 
     items.forEach((item, idx) => {
-      insertItem.run(
+      const old = item.id ? current.get(item.id) : undefined
+      // A non-PT keeps an existing clearance only while the exercise itself is unchanged.
+      const cleared = isPT ? (item.ptCleared ? 1 : 0) : old && old.title === item.title ? old.pt_cleared : 0
+      if (old) {
+        keep.add(old.id)
+        updateItem.run(
+          item.dayOfWeek, item.position ?? idx, item.timeOfDay || null, item.title, item.instructions || null,
+          item.sets ?? null, item.reps || null, item.tempo || null, item.restSec ?? null, item.durationMin ?? null,
+          item.painLimit ?? null, cleared, item.safetyNote || null,
+          item.mealType || null, item.kcal ?? null, item.proteinG ?? null, item.carbsG ?? null, item.fatG ?? null,
+          old.id, targetPlanId
+        )
+        return
+      }
+      const info = insertItem.run(
         targetPlanId,
         item.dayOfWeek,
         item.position ?? idx,
@@ -517,7 +557,7 @@ router.put('/clients/:clientId/plans/:service', validate(putPlanSchema), (req, r
         item.restSec ?? null,
         item.durationMin ?? null,
         item.painLimit ?? null,
-        item.ptCleared ? 1 : 0,
+        cleared,
         item.safetyNote || null,
         item.mealType || null,
         item.kcal ?? null,
@@ -525,7 +565,12 @@ router.put('/clients/:clientId/plans/:service', validate(putPlanSchema), (req, r
         item.carbsG ?? null,
         item.fatG ?? null
       )
+      keep.add(Number(info.lastInsertRowid))
     })
+
+    for (const id of current.keys()) {
+      if (!keep.has(id)) db.prepare('DELETE FROM plan_items WHERE id = ?').run(id)
+    }
 
     return targetPlanId
   })
@@ -657,6 +702,7 @@ router.get('/schedule', (req, res) => {
       b.status AS booking_status,
       b.price_egp,
       b.notes AS booking_notes,
+      EXISTS (SELECT 1 FROM session_presence sp WHERE sp.booking_id = b.id AND sp.user_id = b.client_id) AS client_joined,
       u.id AS client_id,
       u.name AS client_name,
       u.email AS client_email,
@@ -694,6 +740,7 @@ router.get('/schedule', (req, res) => {
           status: r.booking_status,
           priceEgp: r.price_egp,
           notes: r.booking_notes,
+          clientJoined: Boolean(r.client_joined),
           client: {
             id: r.client_id,
             name: r.client_name,
@@ -722,12 +769,21 @@ const createSlotSchema = z.object({
 
 const toIsoZ = (d) => d.toISOString().replace(/\.\d{3}Z$/, 'Z')
 
+const cairoMinuteFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', minute: 'numeric' })
+
+/** Floors an instant to the 30-minute grid of the clock in Cairo (a whole minute, :00 or :30 there). */
+function snapToCairoGrid(date) {
+  const wholeMinute = Math.floor(date.getTime() / 60000) * 60000
+  const cairoMinute = Number(cairoMinuteFmt.format(new Date(wholeMinute)))
+  return new Date(wholeMinute - (cairoMinute % SLOT_MINUTES) * 60000)
+}
+
 /**
  * POST /api/specialist/schedule/slots
  * Opens one 30-minute slot. Safe to repeat: an existing slot is returned as-is.
  */
 router.post('/schedule/slots', validate(createSlotSchema), (req, res) => {
-  const start = new Date(req.body.startsAt)
+  const start = snapToCairoGrid(new Date(req.body.startsAt))
   const now = Date.now()
 
   if (start.getTime() <= now) {
@@ -741,6 +797,19 @@ router.post('/schedule/slots', validate(createSlotSchema), (req, res) => {
 
   const startsAt = toIsoZ(start)
   const endsAt = toIsoZ(new Date(start.getTime() + SLOT_MINUTES * 60000))
+
+  // Another slot that overlaps this half hour (an old slot off the grid) would double-book the specialist.
+  const overlap = db
+    .prepare(
+      `SELECT 1 FROM availability_slots
+       WHERE specialist_id = ? AND starts_at != ? AND starts_at > ? AND starts_at < ?`
+    )
+    .get(req.user.id, startsAt, toIsoZ(new Date(start.getTime() - SLOT_MINUTES * 60000)), endsAt)
+  if (overlap) {
+    return res.status(409).json({
+      error: { code: 'SLOT_OVERLAP', message: 'This time overlaps another slot of yours.' },
+    })
+  }
 
   db.prepare(
     'INSERT OR IGNORE INTO availability_slots (specialist_id, starts_at, ends_at, is_booked) VALUES (?, ?, ?, 0)'
@@ -784,6 +853,9 @@ router.delete('/schedule/slots/:id', (req, res) => {
 })
 
 // ── Booking lifecycle (specialist side) ─────────────────────────────────────
+
+// A client who has not arrived this long after the start can be marked as a no-show.
+const NO_SHOW_GRACE_MS = 15 * 60 * 1000
 
 function loadOwnBooking(bookingId, specialistId) {
   return db
@@ -837,14 +909,32 @@ router.patch('/bookings/:id/no-show', (req, res) => {
       error: { code: 'INVALID_STATUS', message: `Cannot mark a booking with status "${booking.status}" as a no-show.` },
     })
   }
-  if (new Date(booking.starts_at).getTime() > Date.now()) {
+  const graceEnds = new Date(booking.starts_at).getTime() + NO_SHOW_GRACE_MS
+  if (Date.now() < graceEnds) {
     return res.status(409).json({
-      error: { code: 'TOO_EARLY', message: 'You can only mark a no-show after the session start time.' },
+      error: {
+        code: 'TOO_EARLY',
+        message: `You can mark a no-show ${NO_SHOW_GRACE_MS / 60000} minutes after the session starts.`,
+        earliestAt: new Date(graceEnds).toISOString(),
+      },
+    })
+  }
+  // The client forfeits the session, so it must be certain they never came to the room.
+  const joined = db
+    .prepare('SELECT 1 FROM session_presence WHERE booking_id = ? AND user_id = ?')
+    .get(booking.id, booking.client_id)
+  if (joined) {
+    return res.status(409).json({
+      error: { code: 'CLIENT_JOINED', message: 'The client joined this session, so it cannot be marked as a no-show.' },
     })
   }
 
-  markEarned(booking.id, booking.specialist_id, 'no_show')
-  notify(booking.client_id, 'booking_no_show', 'Session missed', `${req.user.name} marked your session as missed. It cannot be refunded.`, '/app/bookings')
+  if (!markEarned(booking.id, booking.specialist_id, 'no_show')) {
+    return res.status(409).json({
+      error: { code: 'INVALID_STATUS', message: 'This booking is no longer confirmed.' },
+    })
+  }
+  notify(booking.client_id, 'booking_no_show', 'Session missed', `${req.user.name} marked your session as missed and it cannot be refunded. If you were there, contact support.`, '/app/bookings')
 
   res.json({ data: { success: true, booking: { id: booking.id, status: 'no_show' } } })
 })
@@ -919,7 +1009,11 @@ router.patch('/bookings/:id/cancel', (req, res) => {
   }
 
   // The client always gets their money (or package credit) back when the specialist cancels.
-  cancelBookingWithRefund(booking.id)
+  if (!cancelBookingWithRefund(booking.id)) {
+    return res.status(409).json({
+      error: { code: 'INVALID_STATUS', message: 'This booking was already cancelled or changed.' },
+    })
+  }
 
   notify(booking.client_id, 'booking_cancelled', 'Session cancelled by your specialist', `${req.user.name} cancelled your session and it was refunded. Please pick a new time.`, '/app/bookings')
 
