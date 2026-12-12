@@ -81,13 +81,14 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
       ? 'eat'
       : 'move'
 
-  const docs = Array.isArray(user?.documents) && user.documents.length > 0
-    ? user.documents
-    : [
-        { name: 'Syndicate_Licence_Registration.pdf', size: 'PDF, 1.2 MB' },
-        { name: 'University_Degree_Certificate.pdf', size: 'PDF, 0.8 MB' },
-        { name: 'National_ID_Card.jpg', size: 'JPG, 0.4 MB' },
-      ]
+  // Only what the applicant really submitted: no invented files.
+  const docs: any[] = Array.isArray(user?.documents) ? user.documents : []
+  const [savedRate, setSavedRate] = useState<number | null>(null)
+  const [rateInput, setRateInput] = useState('')
+  const [rateErr, setRateErr] = useState('')
+  const rate = savedRate ?? (Number(user?.rateEgp) || 0)
+  const years = Number(user?.yearsExperience) || 0
+  const needsRate = !isRejected && rate <= 0
 
   return (
     <div className="max-w-3xl mx-auto py-8 px-4 sm:px-6">
@@ -184,6 +185,37 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
           </div>
         </div>
 
+        {needsRate && (
+          <div role="alert" className="mb-6 rounded-2xl border border-[#8c4e00]/30 bg-warn-tint p-5">
+            <p className="font-bold text-[14px] text-[#7a5200] flex items-center gap-2">
+              <AlertTriangle size={16} aria-hidden /> {t('wpc.wa_blocker_title', 'Set your session rate to be approved')}
+            </p>
+            <p className="text-[13px] text-[#7a5200] mt-1">{t('wpc.wa_blocker_body', 'Your session rate is not set. We cannot approve an account that clients could book for free. Add your rate in Account, then your application can move forward.')}</p>
+            <form
+              className="mt-3 flex flex-wrap items-end gap-2"
+              onSubmit={async (e) => {
+                e.preventDefault()
+                const n = Number(rateInput)
+                if (!Number.isInteger(n) || n < 1) return setRateErr(t('wpc.wa_rate_invalid', 'Enter a whole number of EGP, 1 or more.'))
+                setRateErr('')
+                try {
+                  await api.updateSpecialistProfile({ rateEgp: n })
+                  setSavedRate(n)
+                } catch (err: any) {
+                  setRateErr(err?.message || t('wpc.wa_rate_failed', 'Could not save your rate. Please try again.'))
+                }
+              }}
+            >
+              <label className="text-[12px] font-semibold text-[#7a5200]">
+                {t('wpc.wa_rate_label', 'Session rate (EGP)')}
+                <input inputMode="numeric" className="block mt-1 h-11 w-36 rounded-xl border border-line bg-white px-3 text-[15px] text-ink num" value={rateInput} onChange={(e) => setRateInput(e.target.value.replace(/\D/g, '').slice(0, 6))} />
+              </label>
+              <Btn type="submit">{t('wpc.wa_blocker_link', 'Save rate')}</Btn>
+              {rateErr && <p role="alert" className="basis-full text-[12px] font-semibold text-bad">{rateErr}</p>}
+            </form>
+          </div>
+        )}
+
         {/* Action Controls */}
         <div className="flex flex-wrap items-center gap-3 pt-2">
           <Btn onClick={checkStatus} disabled={checking}>
@@ -221,22 +253,22 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
           </div>
           <div>
             <p className="text-ink-2 text-xs font-semibold">National ID / Passport</p>
-            <p className="font-mono font-medium text-ink mt-0.5">{user?.nationalId || 'Verified on file'}</p>
+            <p className="font-mono font-medium text-ink mt-0.5">{user?.nationalId || t('wpc.wa_not_provided', 'Not provided')}</p>
           </div>
           <div>
             <p className="text-ink-2 text-xs font-semibold">Syndicate License ID</p>
-            <p className="font-mono font-medium text-ink mt-0.5">{user?.syndicateId || 'Egyptian Health Syndicate'}</p>
+            <p className="font-mono font-medium text-ink mt-0.5">{user?.syndicateId || t('wpc.wa_not_provided', 'Not provided')}</p>
           </div>
           <div>
             <p className="text-ink-2 text-xs font-semibold">Practice City & Experience</p>
             <p className="font-medium text-ink mt-0.5">
-              {user?.city || 'Cairo'} · {user?.yearsExperience || 5} years experience
+              {[user?.city, years > 0 ? t('wpc.wa_years', '{n} years experience').replace('{n}', String(years)) : ''].filter(Boolean).join(' · ') || t('wpc.wa_not_provided', 'Not provided')}
             </p>
           </div>
           <div>
             <p className="text-ink-2 text-xs font-semibold">Standard Session Rate</p>
             <p className="font-bold text-ink mt-0.5">
-              {user?.rateEgp ? `${user.rateEgp} EGP / session` : '500 EGP / session'}
+              {rate > 0 ? t('wpc.wa_rate', '{rate} EGP / session').replace('{rate}', String(rate)) : t('wpc.wa_not_set', 'Not set yet')}
             </p>
           </div>
         </div>
@@ -244,6 +276,7 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
         {/* Attached Documents */}
         <div className="pt-4">
           <p className="text-ink-2 text-xs font-semibold mb-3">Submitted Legal Documents</p>
+          {docs.length === 0 && <p className="text-[13px] text-ink-2">{t('wpc.wa_no_docs', 'No documents on file')}</p>}
           <div className="grid sm:grid-cols-2 gap-2.5">
             {docs.map((doc: any, i: number) => (
               <div
@@ -253,7 +286,7 @@ export default function WaitingForApproval({ user, onApproved }: WaitingForAppro
                 <FileText size={18} className="text-ink-2 shrink-0" />
                 <div className="overflow-hidden">
                   <p className="font-semibold text-[13px] text-ink truncate">{doc.name || 'Document'}</p>
-                  <p className="text-[11px] text-ink-2">{doc.size || 'PDF, 1.0 MB'} · Under Review</p>
+                  <p className="text-[11px] text-ink-2">{doc.size ? `${doc.size} · ` : ''}Under Review</p>
                 </div>
               </div>
             ))}

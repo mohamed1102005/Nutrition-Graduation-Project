@@ -30,7 +30,7 @@ import { useLanguage } from '../../context/LanguageContext'
 
 // One prescribed exercise. `raw` keeps the original database row so fields the
 // editor does not show (tempo, rest, time of day ...) survive a save.
-type Ex = { id: number; name: string; sets: number; reps: string; cleared: boolean; notes?: string; day: number; raw?: any }
+type Ex = { id: number; name: string; sets: number; reps: string; cleared: boolean; notes?: string; day: number; painLimit: number | null; raw?: any }
 type Note = { id: number; text: string; when: string; shared: boolean; author?: string; role?: string }
 type Svc = 'move' | 'eat' | 'recover'
 
@@ -50,6 +50,7 @@ const itemToEx = (it: any): Ex => ({
   cleared: Boolean(it.pt_cleared),
   notes: it.instructions || it.safety_note || '',
   day: it.day_of_week,
+  painLimit: it.pain_limit ?? null,
   raw: it,
 })
 
@@ -93,6 +94,8 @@ function Inner({ id }: { id?: string }) {
   const me = getStoredUser()
   const myService: Svc = TYPE_SVC[me?.type] ?? 'recover'
   const canEditExercises = myService !== 'eat'
+  // Only a physical therapist on the care team can clear a movement (the server ignores anyone else).
+  const canClear = me?.type === 'physical_therapist'
 
   const [load, setLoad] = useState<'loading' | 'ready' | 'error'>('loading')
   const [c, setC] = useState<any>(null)
@@ -129,7 +132,7 @@ function Inner({ id }: { id?: string }) {
       .then(([res, sched]) => {
         if (!active) return
         const cl = res.client
-        const inj = res.injuries?.[0]
+        const injuries: any[] = res.injuries ?? []
         const logs: any[] = res.progress?.logs ?? []
         const lastLog = logs.length ? logs[logs.length - 1].date : ''
         const target = cl.daysPerWeek || 4
@@ -152,8 +155,8 @@ function Inner({ id }: { id?: string }) {
           age: cl.age,
           email: cl.email,
           phone: cl.phone,
-          injury: inj ? `${goalLabel(inj.body_area)}${inj.note ? ` · ${inj.note}` : ''}` : '',
-          area: (inj?.body_area || '').toLowerCase(),
+          injuries: injuries.map((i: any) => `${goalLabel(i.body_area)}${i.note ? ` · ${i.note}` : ''}`),
+          areas: injuries.map((i: any) => String(i.body_area || '').toLowerCase()),
           painTrend: res.progress?.painTrend ?? { now: 0, delta: 0, dir: 'flat' },
           flagged: Boolean(res.progress?.flagged),
           lastCheckin: lastLog ? shortDate(lastLog) : '—',
@@ -197,10 +200,12 @@ function Inner({ id }: { id?: string }) {
     )
 
   const trend = c.painTrend
+  // The strictest limit among the movements is the one the client is held to.
+  const safeNow = ex.length ? Math.min(...ex.map((e) => e.painLimit ?? Number(limit))) : Number(limit)
   const dirty = (fn: () => void) => { fn(); setSaved(false); setToast(''); setSaveErr('') }
 
   const save = async () => {
-    if (c.area === 'knee' && myService === 'recover' && angle !== '' && (!/^\d+$/.test(angle) || Number(angle) > 120)) {
+    if (c.areas.includes('knee') && myService === 'recover' && angle !== '' && (!/^\d+$/.test(angle) || Number(angle) > 120)) {
       return setAngleErr(t('client_detail.t_enter_a_knee_angle_between_0', 'Enter a knee angle between 0 and 120 degrees.'))
     }
     setAngleErr('')
@@ -220,14 +225,16 @@ function Inner({ id }: { id?: string }) {
           tempo: e.raw?.tempo ?? null,
           restSec: e.raw?.rest_sec ?? null,
           durationMin: e.raw?.duration_min ?? null,
-          painLimit: Number(limit),
+          id: e.id > 0 ? e.id : undefined,
+          painLimit: e.painLimit ?? Number(limit),
           ptCleared: e.cleared,
           safetyNote: hasAngle && angle !== '' ? `Knee angle limit: ${angle}°` : e.raw?.safety_note ?? null,
         }
       })
-      // Publishing creates a fresh active plan and archives the old one, so the client's check-off history is kept.
+      // Publishing edits the live plan in place (items keep their ids), so the client's check-offs survive.
       await api.updateSpecialistPlan(c.id, myService, {
         status: 'active',
+        planId: myPlan?.id,
         title: myPlan?.title,
         summary: myPlan?.summary ?? null,
         items,
@@ -249,7 +256,7 @@ function Inner({ id }: { id?: string }) {
     if (!(Number(nf.reps) >= 1 && Number(nf.reps) <= 60)) v.reps = t('client_detail.t_reps_1_to_60', 'Reps: 1 to 60.')
     setNerr(v)
     if (Object.keys(v).length) return
-    dirty(() => setEx([...ex, { id: -Date.now(), name: nf.name.trim(), sets: Number(nf.sets), reps: String(Number(nf.reps)), cleared: false, notes: nf.notes.trim(), day: Number(nf.day) }]))
+    dirty(() => setEx([...ex, { id: -Date.now(), name: nf.name.trim(), sets: Number(nf.sets), reps: String(Number(nf.reps)), cleared: false, notes: nf.notes.trim(), day: Number(nf.day), painLimit: Number(limit) }]))
     setNf({ name: '', sets: '3', reps: '10', notes: '', day: '1' })
     setAdd(false)
   }
@@ -306,7 +313,7 @@ function Inner({ id }: { id?: string }) {
               </div>
 
               <p className="text-sm text-ink-2 font-medium">
-                {c.injury ? `${c.injury} · ` : ''}{t('client_detail.t_week', 'Week')} <strong className="text-ink num">{c.week}</strong> {t('client_detail.t_of', 'of')} {c.of}{c.goal ? ` (${c.goal})` : ''}
+                {c.injuries.length ? `${c.injuries.join(', ')} · ` : ''}{t('client_detail.t_week', 'Week')} <strong className="text-ink num">{c.week}</strong> {t('client_detail.t_of', 'of')} {c.of}{c.goal ? ` (${c.goal})` : ''}
               </p>
 
               <div className="flex flex-wrap items-center gap-4 text-xs text-ink-2 pt-1">
@@ -331,7 +338,7 @@ function Inner({ id }: { id?: string }) {
             <div className="px-4 py-2.5 rounded-xl border border-line bg-paper/60 text-center">
               <span className="text-[12px] font-semibold text-ink-2 block">{t('client_detail.safe_limit', 'Safe Threshold')}</span>
               <span className="num font-bold text-[20px] text-ink leading-none mt-0.5 block">
-                {limit} <span className="text-xs font-normal text-ink-2">/ 10</span>
+                {safeNow} <span className="text-xs font-normal text-ink-2">/ 10</span>
               </span>
             </div>
 
@@ -346,7 +353,7 @@ function Inner({ id }: { id?: string }) {
 
       {/* Critical Safety Callout if Pain Exceeds Threshold */}
       {isPainCritical && (
-        <SafetyCallout title={t('client_detail.t_clinical_alert_current_pain_10_exceeds', 'CLINICAL ALERT: Current pain ({p1}/10) exceeds client safe threshold ({p2}/10)').replace('{p1}', String(trend.now)).replace('{p2}', String(limit))}>
+        <SafetyCallout title={t('client_detail.t_clinical_alert_current_pain_10_exceeds', 'CLINICAL ALERT: Current pain ({p1}/10) exceeds client safe threshold ({p2}/10)').replace('{p1}', String(trend.now)).replace('{p2}', String(safeNow))}>
           {t('client_detail.t_reported_pain_above_the_safe_limit', '{p1} reported pain above the safe limit. Review the protocol below and consider pausing loaded movements before you contact them.').replace('{p1}', String(c.name.split(' ')[0]))}
         </SafetyCallout>
       )}
@@ -377,11 +384,11 @@ function Inner({ id }: { id?: string }) {
               {[
                 [t('client_detail.t_full_legal_name', 'Full Legal Name'), c.name],
                 [t('client_detail.t_chronological_age', 'Chronological Age'), c.age ? `${c.age} ${t('client_detail.t_years', 'years')}` : '—'],
-                [t('client_detail.t_primary_medical_diagnosis', 'Primary Medical Diagnosis'), c.injury || '—'],
-                [t('client_detail.t_affected_anatomical_area', 'Affected Anatomical Area'), c.area ? c.area.toUpperCase() : '—'],
+                [t('wpc.injuries', 'Reported injuries'), c.injuries.length ? c.injuries.join('; ') : t('wpc.no_injuries', 'None reported')],
+                [t('client_detail.t_affected_anatomical_area', 'Affected Anatomical Area'), c.areas.length ? c.areas.map((a: string) => a.toUpperCase()).join(', ') : '—'],
                 [t('client_detail.t_prescribed_protocol_length', 'Prescribed Protocol Length'), `${c.of} ${t('client_detail.t_weeks_total', 'weeks total')}`],
-                [t('client_detail.t_safe_pain_ceiling', 'Safe Pain Ceiling'), `${limit} / 10 ${t('client_detail.t_maximum_tolerance', 'maximum tolerance')}`],
-                [t('client_detail.t_mechanical_angle_limiter', 'Mechanical Angle Limiter'), c.area === 'knee' && angle ? `${angle}° ${t('client_detail.t_flexion_cap', 'flexion cap')}` : 'N/A'],
+                [t('client_detail.t_safe_pain_ceiling', 'Safe Pain Ceiling'), `${safeNow} / 10 ${t('client_detail.t_maximum_tolerance', 'maximum tolerance')}`],
+                [t('client_detail.t_mechanical_angle_limiter', 'Mechanical Angle Limiter'), c.areas.includes('knee') && angle ? `${angle}° ${t('client_detail.t_flexion_cap', 'flexion cap')}` : 'N/A'],
                 [t('client_detail.t_email_address', 'Email Address'), c.email],
                 [t('client_detail.t_direct_phone', 'Direct Phone'), c.phone || '—'],
               ].map(([k, v]) => (
@@ -446,6 +453,7 @@ function Inner({ id }: { id?: string }) {
               <div>
                 <h2 className="font-bold text-[18px] text-ink">{t('client_detail.protocols_title', 'Prescribed Exercise Protocols')}</h2>
                 <p className="text-xs text-ink-2">{t('client_detail.protocols_sub', 'Control clinical clearance, set volumes, and movement depth')}</p>
+                {!canClear && <p className="text-xs text-ink-2 mt-1">{t('wpc.pt_only', 'Only a physical therapist on the care team can clear a movement.')}</p>}
               </div>
               <Btn variant="secondary" className="gap-2 shrink-0" onClick={() => setAdd(true)}>
                 <Plus size={16} aria-hidden /> {t('client_detail.add_movement', 'Add New Movement')}
@@ -504,13 +512,27 @@ function Inner({ id }: { id?: string }) {
                         </label>
                       </div>
 
-                      <Btn
-                        variant={e.cleared ? 'secondary' : 'primary'}
-                        className="!h-9 text-xs px-3"
-                        onClick={() => dirty(() => setEx(ex.map((x) => (x.id === e.id ? { ...x, cleared: !x.cleared } : x))))}
-                      >
-                        {e.cleared ? t('client_detail.pause', 'Pause') : t('client_detail.clear', 'Clear')}
-                      </Btn>
+                      <label className="text-xs text-ink-2 font-medium">
+                        {t('wpc.pain_limit', 'Pain limit')}
+                        <input
+                          type="number"
+                          min={0}
+                          max={10}
+                          className={`${inputCls} !w-16 !h-9 text-xs mt-0.5 num`}
+                          value={e.painLimit ?? Number(limit)}
+                          onChange={(ev) => dirty(() => setEx(ex.map((x) => (x.id === e.id ? { ...x, painLimit: Math.min(10, Math.max(0, Number(ev.target.value) || 0)) } : x))))}
+                        />
+                      </label>
+
+                      {canClear && (
+                        <Btn
+                          variant={e.cleared ? 'secondary' : 'primary'}
+                          className="!h-9 text-xs px-3"
+                          onClick={() => dirty(() => setEx(ex.map((x) => (x.id === e.id ? { ...x, cleared: !x.cleared } : x))))}
+                        >
+                          {e.cleared ? t('client_detail.pause', 'Pause') : t('client_detail.clear', 'Clear')}
+                        </Btn>
+                      )}
 
                       <button
                         type="button"
@@ -537,7 +559,7 @@ function Inner({ id }: { id?: string }) {
 
             <div>
               <label className="text-xs font-bold text-ink-2 block mb-2">
-                {t('client_detail.pain_threshold', 'Safe Pain Threshold (Out of 10)')}
+                {t('wpc.default_limit', 'Default limit for new movements (every movement keeps its own)')}
               </label>
               <Segment
                 label="Safe pain limit"
@@ -552,7 +574,7 @@ function Inner({ id }: { id?: string }) {
               )}
             </div>
 
-            {c.area === 'knee' && (
+            {c.areas.includes('knee') && (
               <Field label={t('client_detail.knee_angle', 'Maximum Knee Flexion Cap (Degrees)')} helper={t('client_detail.knee_angle_sub', 'All squatting & leg pressing must stay within this angle')} error={angleErr}>
                 {(p) => (
                   <input
@@ -594,7 +616,7 @@ function Inner({ id }: { id?: string }) {
             <div className="flex items-center justify-between pb-4 border-b border-line mb-4">
               <div>
                 <h2 className="font-bold text-[18px] text-ink">{t('client_detail.pain_trajectory', 'Pain Trajectory Over Time (Last 8 Weeks)')}</h2>
-                <p className="text-xs text-ink-2">{t('client_detail.t_weekly_patient_reported_symptom_scale_vs', 'Weekly patient-reported symptom scale vs. safe ceiling of {p1}/10').replace('{p1}', String(limit))}</p>
+                <p className="text-xs text-ink-2">{t('client_detail.t_weekly_patient_reported_symptom_scale_vs', 'Weekly patient-reported symptom scale vs. safe ceiling of {p1}/10').replace('{p1}', String(safeNow))}</p>
               </div>
               <span className="text-xs font-semibold bg-paper px-3 py-1 rounded-full border border-line">
                 {t('client_detail.t_net_change', 'Net Change:')} <strong className={netChange > 0 ? 'text-bad' : 'text-ok'}>{netChange > 0 ? '+' : ''}{netChange} pts</strong>
@@ -611,7 +633,7 @@ function Inner({ id }: { id?: string }) {
               ticks={[0, 2, 4, 6, 8, 10]}
               unit="/10"
               color="#14161A"
-              safeBelow={Number(limit)}
+              safeBelow={safeNow}
               desc={`${c.name} pain trajectory charted over 8 weeks.`}
             />}
           </Card>
@@ -650,7 +672,7 @@ function Inner({ id }: { id?: string }) {
                     <span className="flex items-center gap-2">
                       <span className="inline-flex items-center gap-1">
                         {n.shared ? <Eye size={12} /> : <Lock size={12} />}
-                        {n.shared ? (t('client_detail.t_visible_to_client', 'Visible to client')) : (t('client_detail.t_internal_note', 'Internal note'))}
+                        {n.shared ? (t('client_detail.t_visible_to_client', 'Visible to client')) : (t('wpc.internal_private', 'Private note (only you can read it)'))}
                       </span>
                       <span>·</span>
                       <span>{n.when}</span>

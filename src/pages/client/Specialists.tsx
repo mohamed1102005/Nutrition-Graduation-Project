@@ -99,7 +99,7 @@ export function SpecialistProfile() {
       rating: number
       comment: string
       createdAt: string
-      client: { id: number; name: string }
+      client: { name: string }
     }>
     eligibility: {
       canReview: boolean
@@ -601,16 +601,13 @@ export function SpecialistProfile() {
                           <div className="flex items-start justify-between gap-4">
                             <div className="flex items-center gap-3">
                               <span className="grid size-11 place-items-center rounded-xl bg-sand font-display font-bold text-[14px]">
-                                {getInitials(rev.client?.name || 'Client')}
+                                <ShieldCheck size={18} aria-hidden />
                               </span>
                               <div>
                                 <p className="font-bold text-[16px] text-ink">
-                                  {rev.client?.name || 'Verified Client'}
+                                  {t('reviews.verified_badge')}
                                 </p>
                                 <div className="flex items-center gap-2 mt-0.5">
-                                  <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-ok bg-ok-tint px-2 py-0.5 rounded-full">
-                                    <ShieldCheck size={12} /> {t('reviews.verified_badge')}
-                                  </span>
                                   <span className="text-[13px] text-ink-2">
                                     {formatDate(rev.createdAt)}
                                   </span>
