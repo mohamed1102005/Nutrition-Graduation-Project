@@ -230,9 +230,12 @@ async function run() {
     })
     const sessionJson = await sessionRes.json()
     assert.strictEqual(sessionRes.status, 200)
-    assert.ok(sessionJson.data.session.roomUrl)
+    // The room is an in-app page (no fake external roomUrl): the response says when it can be joined.
     assert.strictEqual(sessionJson.data.session.bookingId, reschedBookingId)
-    ok('GET /api/bookings/:id/session returns session room URL and participant info')
+    assert.ok(['early', 'open', 'ended', 'cancelled', 'pending'].includes(sessionJson.data.session.phase))
+    assert.ok(sessionJson.data.session.joinableFrom)
+    assert.ok(sessionJson.data.session.specialist.name && sessionJson.data.session.client.name)
+    ok('GET /api/bookings/:id/session returns the room phase, join time and participant info')
 
     console.log(`\nAll ${passed} Phase 3 tests passed successfully!`)
   } finally {
