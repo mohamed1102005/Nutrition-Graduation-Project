@@ -17,16 +17,11 @@ import {
   Clock,
   UserCheck,
 } from 'lucide-react'
-import { Avatar, Btn, Card, Dialog, PainChip, Skeleton, SVC } from '../../ui'
+import { Avatar, Btn, Card, Dialog, EmptyState, PainChip, Skeleton, SVC } from '../../ui'
+import { ErrorState } from '../../components/ui/ErrorState'
 import type { Svc } from '../../data'
 import { api, getStoredUser } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
-
-const fallbackPlan: { id: string; svc: Svc; time: string; title: string; meta: string; action: string }[] = [
-  { id: 'a', svc: 'eat', time: '2:00 PM', title: 'Lunch: Grilled chicken with rice', meta: '620 kcal · 42 g protein', action: 'Swap meal' },
-  { id: 'b', svc: 'move', time: '6:00 PM', title: 'Lower body, knee-safe progression', meta: '45 min · 5 exercises', action: 'Preview routine' },
-  { id: 'c', svc: 'recover', time: '9:00 PM', title: 'Knee mobility & joint decompression', meta: '10 min · 3 exercises', action: 'Watch demo' },
-]
 
 function formatTime12(t: string) {
   if (!t) return '12:00 PM'
@@ -48,6 +43,8 @@ export default function ClientToday() {
   const { t, isRtl } = useLanguage()
   const nav = useNavigate()
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
   const [userName, setUserName] = useState(() => getStoredUser()?.name || '')
   const [dashboard, setDashboard] = useState<any>(null)
   const [done, setDone] = useState<string[]>([])
@@ -58,6 +55,8 @@ export default function ClientToday() {
 
   useEffect(() => {
     let active = true
+    setLoading(true)
+    setLoadError(false)
     api.getTodayDashboard()
       .then((data) => {
         if (!active) return
@@ -76,13 +75,14 @@ export default function ClientToday() {
       })
       .catch((err) => {
         console.error('Failed to load today dashboard:', err)
+        if (active) setLoadError(true)
       })
       .finally(() => {
         if (active) setLoading(false)
       })
 
     return () => { active = false }
-  }, [])
+  }, [reloadKey])
 
   const toggleItem = async (itemId: string | number) => {
     const sId = String(itemId)
@@ -111,53 +111,69 @@ export default function ClientToday() {
       await api.logProgress({ painLevel: draft, date: todayStr })
       setPain(draft)
       setOpen(false)
-      setToast('Check-in saved. Dr. Mona & Coach Karim have been notified.')
+      setToast(careTeam.length > 0 ? t('today.checkin_saved_team', 'Check-in saved. Your care team can see it.') : t('today.checkin_saved', 'Check-in saved.'))
       setTimeout(() => setToast(''), 4500)
     } catch (err: any) {
       console.error('Failed to log checkin:', err)
-      alert(err.message || 'Failed to save check-in')
+      alert(err.message || t('today.checkin_failed', 'Failed to save check-in'))
     }
   }
 
-  const workoutsThisWeek = dashboard?.summary?.workoutsThisWeek ?? 3
-  const workoutsTarget = dashboard?.summary?.workoutsTarget ?? 4
-  const streak = dashboard?.summary?.streakDays ?? 5
-  const currentWeek = dashboard?.weekOfProgram?.current ?? 3
-  const totalWeeks = dashboard?.weekOfProgram?.total ?? 8
+  const workoutsThisWeek = dashboard?.summary?.workoutsThisWeek ?? 0
+  const workoutsTarget = dashboard?.summary?.workoutsTarget ?? 0
+  const streak = dashboard?.summary?.streakDays ?? 0
+  const painLimit: number | null = dashboard?.summary?.painLimit ?? null
+  const currentWeek = dashboard?.weekOfProgram?.current
+  const totalWeeks = dashboard?.weekOfProgram?.total
+  const careTeam: { id: number; name: string; type: string; field: string }[] = Array.isArray(dashboard?.careTeam) ? dashboard.careTeam : []
+  const ptName = careTeam.find((c) => c.type === 'physical_therapist')?.name || ''
 
-  // Format today's plan items
-  const items = (dashboard?.plan && dashboard.plan.length > 0)
-    ? dashboard.plan.map((p: any) => ({
-        id: String(p.itemId),
-        svc: (p.service as Svc) || 'move',
-        time: formatTime12(p.time),
-        title: p.title,
-        meta: p.meta,
-        action: getActionLabel((p.service as Svc) || 'move'),
-      }))
-    : fallbackPlan
+  // Format today's plan items (only what the plan really holds)
+  const items = (dashboard?.plan ?? []).map((p: any) => ({
+    id: String(p.itemId),
+    svc: (p.service as Svc) || 'move',
+    time: formatTime12(p.time),
+    title: p.title,
+    meta: p.meta,
+    action: getActionLabel((p.service as Svc) || 'move'),
+  }))
 
-  // Next session info
+  // Next session info: only a real booking
   const nextSession = dashboard?.nextSession
-  const sessionName = nextSession?.specialist?.name || 'Dr. Mona Fathy, PT'
+  const sessionName: string = nextSession?.specialist?.name || ''
   const sessionSvc: Svc = nextSession?.specialist?.type === 'trainer' ? 'move' : nextSession?.specialist?.type === 'nutritionist' ? 'eat' : 'recover'
-  const sessionInitials = sessionName.replace(/^(Dr\.|Coach)\s+/i, '').split(/\s+/).slice(0, 2).map((w: string) => w[0]?.toUpperCase()).join('') || 'MF'
+  const sessionInitials = sessionName.replace(/^(Dr\.|Coach)\s+/i, '').split(/\s+/).slice(0, 2).map((w: string) => w[0]?.toUpperCase()).join('') || '?'
   const sessionWhen = nextSession?.startsAt
     ? `${new Date(nextSession.startsAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} · ${new Date(nextSession.startsAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`
-    : 'Thu 16 Oct · 6:30 PM'
+    : ''
   const rescheduleUrl = nextSession
     ? `/app/specialists/${nextSession.specialist.id}/book?reschedule=${nextSession.bookingId}`
     : '/app/my-specialists'
 
-  // Latest specialist note
+  // Latest specialist note: only a real one
   const latestNote = dashboard?.latestNote
-  const noteFrom = latestNote?.from || 'Dr. Mona Fathy, PT'
-  const noteBody = latestNote?.body || "Good news on the knee. Keep box squats at 60 degrees one more week, then we test a little deeper on Thursday. If today's pain climbs above 4, skip the squats and do the mobility only."
   const noteDate = latestNote?.createdAt
-    ? `Sent ${new Date(latestNote.createdAt).toLocaleDateString('en-GB', { weekday: 'long', hour: 'numeric', minute: '2-digit', hour12: true })}`
-    : 'Monday, 9:12 PM'
+    ? t('today.note_sent', 'Sent {when}').replace('{when}', new Date(latestNote.createdAt).toLocaleDateString('en-GB', { weekday: 'long', hour: 'numeric', minute: '2-digit', hour12: true }))
+    : ''
+
+  const nextWorkout = dashboard?.nextWorkout as { dayOfWeek: number; title: string } | null | undefined
+  const nextWorkoutDay = nextWorkout
+    ? new Intl.DateTimeFormat('en-GB', { weekday: 'long', timeZone: 'UTC' }).format(new Date(Date.UTC(2024, 0, nextWorkout.dayOfWeek)))
+    : ''
 
   const completedCount = items.filter((p: any) => done.includes(p.id)).length
+
+  if (loadError) {
+    return (
+      <Card className="p-4">
+        <ErrorState
+          title={t('today.load_error_title', 'We could not load your day')}
+          text={t('today.load_error_text', 'Check your connection and try again. Nothing was lost.')}
+          onRetry={() => setReloadKey((k) => k + 1)}
+        />
+      </Card>
+    )
+  }
 
   return (
     <div>
@@ -165,8 +181,9 @@ export default function ClientToday() {
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
         <div>
           <p className="text-[16px] text-ink-2">
-            {t('plan.week_of', 'Week {cur} of {total}').replace('{cur}', String(currentWeek)).replace('{total}', String(totalWeeks))}
-            {' · '}
+            {currentWeek && totalWeeks
+              ? `${t('plan.week_of', 'Week {cur} of {total}').replace('{cur}', String(currentWeek)).replace('{total}', String(totalWeeks))} · `
+              : ''}
             {t('today.active_protocol', 'Active Care Protocol')}
           </p>
         </div>
@@ -207,6 +224,7 @@ export default function ClientToday() {
             <span className="num text-[44px] font-bold text-ink leading-none">{workoutsThisWeek}</span>
             <span className="text-[20px] font-semibold text-ink-2">/ {workoutsTarget}</span>
           </div>
+          {workoutsTarget > 0 && (
           <div className="grid grid-cols-4 gap-1.5 mt-3.5" aria-label={`${workoutsThisWeek} of ${workoutsTarget} workouts completed`}>
             {Array.from({ length: workoutsTarget }).map((_, i) => (
               <span
@@ -217,6 +235,7 @@ export default function ClientToday() {
               />
             ))}
           </div>
+          )}
           <p className="text-[13px] text-ink-2 mt-2.5">
             {workoutsTarget - workoutsThisWeek > 0
               ? `${workoutsTarget - workoutsThisWeek} ${t('today.metric_workouts_remaining', 'session remaining before Sunday.')}`
@@ -235,10 +254,11 @@ export default function ClientToday() {
             <span className="text-[16px] font-semibold text-ink-2">{t('today.metric_days_active', 'days active')}</span>
           </div>
           <div className="mt-3.5 flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-warn-tint text-warn text-[12px] font-bold">
-              <Flame size={12} aria-hidden /> {t('today.metric_streak_active', 'Streak Active')}
-            </span>
-            <span className="text-[13px] text-ink-2 font-medium">{t('today.metric_best', 'Best:')} {Math.max(streak, 9)} {t('common.days', 'days')}</span>
+            {streak > 0 && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-warn-tint text-warn text-[12px] font-bold">
+                <Flame size={12} aria-hidden /> {t('today.metric_streak_active', 'Streak Active')}
+              </span>
+            )}
           </div>
           <p className="text-[13px] text-ink-2 mt-2.5">
             {t('today.metric_streak_msg', 'Daily logs build stable recovery patterns.')}
@@ -248,7 +268,7 @@ export default function ClientToday() {
         {/* Metric 3: Joint Pain Status */}
         <div className="p-6">
           <div className="flex items-center justify-between text-ink-2 text-[13px] font-semibold">
-            <span>{t('today.metric_joint_title', 'Knee joint status')}</span>
+            <span>{t('today.metric_pain_title', 'Pain status')}</span>
             <Activity size={16} className="text-recover" aria-hidden />
           </div>
           <div className="mt-2 flex items-center justify-between">
@@ -261,13 +281,17 @@ export default function ClientToday() {
               {t('common.details', 'Update')}
             </button>
           </div>
-          <div className="mt-3.5 flex items-center gap-2 text-[13px] text-ink-2">
-            <ShieldCheck size={16} className="text-ok shrink-0" aria-hidden />
-            <span>{t('today.metric_joint_sub', 'Safety threshold: 4/10. Swaps to mobility if higher.')}</span>
-          </div>
-          <p className="text-[13px] text-ink-2 mt-2.5">
-            {t('today.metric_joint_doc', 'Monitored by Dr. Mona Fathy, PT.')}
-          </p>
+          {painLimit !== null && (
+            <div className="mt-3.5 flex items-center gap-2 text-[13px] text-ink-2">
+              <ShieldCheck size={16} className="text-ok shrink-0" aria-hidden />
+              <span>{t('today.metric_limit', 'Safety limit from your plan: {limit}/10.').replace('{limit}', String(painLimit))}</span>
+            </div>
+          )}
+          {ptName && (
+            <p className="text-[13px] text-ink-2 mt-2.5">
+              {t('today.metric_monitored_by', 'Monitored by {name}.').replace('{name}', ptName)}
+            </p>
+          )}
         </div>
       </Card>
 
@@ -284,14 +308,28 @@ export default function ClientToday() {
                 {completedCount} {t('onboarding.of', 'of')} {items.length} {t('today.completed_of', 'completed')}
               </p>
             </div>
-            <span className="text-[13px] font-semibold text-ink-2">
-              {t('today.all_aligned', 'All 3 specialists aligned')}
-            </span>
+            {careTeam.length > 0 && (
+              <span className="text-[13px] font-semibold text-ink-2">
+                {t('today.team_with', 'With {names}').replace('{names}', careTeam.map((c) => c.name).join(', '))}
+              </span>
+            )}
           </div>
 
           <div className="space-y-3">
             {loading ? (
               [0, 1, 2].map((i) => <Skeleton key={i} className="h-28 rounded-2xl" />)
+            ) : items.length === 0 ? (
+              <Card className="p-6">
+                <EmptyState
+                  title={t('today.empty_title', 'Nothing scheduled for today')}
+                  text={
+                    careTeam.length > 0
+                      ? t('today.empty_text_team', 'Your care team has no items for today. Your full plan is on the Plan page.')
+                      : t('today.empty_text_none', 'Your plan appears here once your care team publishes it.')
+                  }
+                  action={<Btn to="/app/plan" variant="secondary">{t('today.open_plan', 'Open my plan')}</Btn>}
+                />
+              </Card>
             ) : (
               items.map((p: any) => {
                 const s = SVC[p.svc as Svc] || SVC.move
@@ -368,73 +406,84 @@ export default function ClientToday() {
           <Card className="p-6">
             <div className="flex items-center justify-between text-ink-2 text-[13px] font-semibold mb-3">
               <span>{t('today.next_consultation', 'Next consultation')}</span>
-              <span className="text-[12px] font-bold text-move bg-move-tint px-2.5 py-0.5 rounded-full">
-                {t('today.video_call', 'Video Call')}
-              </span>
+              {nextSession && (
+                <span className="text-[12px] font-bold text-move bg-move-tint px-2.5 py-0.5 rounded-full">
+                  {t('today.video_call', 'Video Call')}
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-4">
-              <Avatar initials={sessionInitials} svc={sessionSvc} />
-              <div>
-                <p className="font-bold text-[17px] text-ink">{sessionName}</p>
-                <p className="text-[13px] text-ink-2 font-medium flex items-center gap-1.5 mt-0.5">
-                  <Clock size={14} aria-hidden /> {sessionWhen}
+            {nextSession ? (
+              <>
+                <div className="flex items-center gap-4">
+                  <Avatar initials={sessionInitials} svc={sessionSvc} />
+                  <div>
+                    <p className="font-bold text-[17px] text-ink">{sessionName}</p>
+                    <p className="text-[13px] text-ink-2 font-medium flex items-center gap-1.5 mt-0.5">
+                      <Clock size={14} aria-hidden /> {sessionWhen}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3 mt-5">
+                  <Btn variant="primary" onClick={() => nav('/session')} className="min-h-11 px-3 text-[14px]">
+                    <Video size={16} aria-hidden /> {t('today.join_call', 'Join call')}
+                  </Btn>
+                  <Btn variant="secondary" onClick={() => nav(rescheduleUrl)} className="min-h-11 px-3 text-[14px]">
+                    <CalendarClock size={16} aria-hidden /> {t('today.reschedule', 'Reschedule')}
+                  </Btn>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="text-[14px] text-ink-2">
+                  {careTeam.length > 0
+                    ? t('today.no_session', 'You have no video session booked.')
+                    : t('today.no_session_no_team', 'Sessions open up once you have a care team.')}
                 </p>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3 mt-5">
-              <Btn
-                variant="primary"
-                onClick={() => nav('/session')}
-                className="min-h-11 px-3 text-[14px]"
-              >
-                <Video size={16} aria-hidden /> {t('today.join_call', 'Join call')}
-              </Btn>
-              <Btn
-                variant="secondary"
-                onClick={() => nav(rescheduleUrl)}
-                className="min-h-11 px-3 text-[14px]"
-              >
-                <CalendarClock size={16} aria-hidden /> {t('today.reschedule', 'Reschedule')}
-              </Btn>
-            </div>
+                <Btn variant="secondary" to="/app/my-specialists" className="mt-4 min-h-11 px-3 text-[14px]">
+                  {careTeam.length > 0 ? t('today.book_session', 'Book a session') : t('plan.cta_team', 'View my care team')}
+                </Btn>
+              </>
+            )}
           </Card>
 
-          {/* Card 2: Clinical Chart Note from PT */}
-          <Card className="p-6 border-l-4 border-l-recover">
-            <div className="flex items-center justify-between text-[13px] text-ink-2 font-semibold mb-3">
-              <span className="flex items-center gap-1.5 font-bold text-ink">
-                <Quote size={14} className="text-recover" aria-hidden /> {t('today.clinical_note', 'Clinical note')}
-              </span>
-              <span>{noteDate}</span>
-            </div>
-            <p className="text-[15px] leading-relaxed text-ink font-medium">
-              "{noteBody}"
-            </p>
-            <div className="mt-4 pt-3 border-t border-line flex items-center justify-between text-[12px] text-ink-2">
-              <span className="font-semibold">{noteFrom}</span>
-              <span className="inline-flex items-center gap-1 text-ok font-semibold">
-                <UserCheck size={13} aria-hidden /> {t('today.cross_shared', 'Cross-shared with team')}
-              </span>
-            </div>
-          </Card>
+          {/* Card 2: latest note from a specialist (only when there is one) */}
+          {latestNote && (
+            <Card className="p-6 border-l-4 border-l-recover">
+              <div className="flex items-center justify-between text-[13px] text-ink-2 font-semibold mb-3">
+                <span className="flex items-center gap-1.5 font-bold text-ink">
+                  <Quote size={14} className="text-recover" aria-hidden /> {t('today.clinical_note', 'Clinical note')}
+                </span>
+                <span>{noteDate}</span>
+              </div>
+              <p className="text-[15px] leading-relaxed text-ink font-medium">"{latestNote.body}"</p>
+              <div className="mt-4 pt-3 border-t border-line flex items-center justify-between text-[12px] text-ink-2">
+                <span className="font-semibold">{latestNote.from}</span>
+                <span className="inline-flex items-center gap-1 text-ok font-semibold">
+                  <UserCheck size={13} aria-hidden /> {t('today.cross_shared', 'Cross-shared with team')}
+                </span>
+              </div>
+            </Card>
+          )}
 
           {/* Card 3: Upcoming Program Forecast */}
+          {nextWorkout && (
           <Card className="p-5 flex items-center gap-4 bg-sand/30">
             <span className="size-11 grid place-items-center text-ink-2 shrink-0">
               <Dumbbell size={20} aria-hidden />
             </span>
             <div>
               <p className="text-[13px] text-ink-2 font-semibold">{t('today.coming_up', 'Coming up next')}</p>
-              <p className="text-[15px] font-bold text-ink">Thursday · Upper Body Pull & Posterior Chain</p>
+              <p className="text-[15px] font-bold text-ink">{nextWorkoutDay} · {nextWorkout.title}</p>
             </div>
           </Card>
+          )}
         </aside>
       </div>
 
       {/* Ergonomic Pain Check-in Dialog */}
-      <Dialog open={open} onClose={() => setOpen(false)} title={t('today.dialog_title', 'Log knee joint check-in')}>
+      <Dialog open={open} onClose={() => setOpen(false)} title={t('today.dialog_title_pain', 'Log pain check-in')}>
         <p className="text-[14px] text-ink-2 mb-5">
-          {t('today.dialog_sub', "Report your current knee discomfort level so your team can fine-tune today's load.")}
+          {t('today.dialog_sub_pain', "Report your current discomfort level so your care team can fine-tune today's load.")}
         </p>
 
         <label htmlFor="pain-slider" className="text-[14px] font-semibold text-ink block mb-2">
@@ -458,37 +507,41 @@ export default function ClientToday() {
           />
           <div className="flex justify-between text-[12px] text-ink-2 font-semibold">
             <span>{t('today.rating_pain_free', '0 · Pain-free')}</span>
-            <span>{t('today.rating_threshold', '4 · Threshold')}</span>
+            {painLimit !== null && (
+              <span>{t('today.rating_limit', '{limit} · Your limit').replace('{limit}', String(painLimit))}</span>
+            )}
             <span>{t('today.rating_severe', '10 · Severe pain')}</span>
           </div>
         </div>
 
-        {/* Clinical Advisory */}
-        <div className={`p-4 rounded-xl text-[13px] font-medium flex gap-3 items-start ${
-          draft <= 3
-            ? 'bg-ok-tint text-ok'
-            : draft <= 6
-            ? 'bg-warn-tint text-warn'
-            : 'bg-bad-tint text-bad'
-        }`}>
-          <ShieldCheck size={18} className="shrink-0 mt-0.5" aria-hidden />
-          <div>
-            <p className="font-bold">
-              {draft <= 3
-                ? t('today.adv_safe_title', 'Safe for loaded squats')
-                : draft <= 6
-                ? t('today.adv_warn_title', 'Limit flexion to 60°')
-                : t('today.adv_bad_title', 'Rest recommended')}
-            </p>
-            <p className="mt-0.5 text-[12px] leading-relaxed">
-              {draft <= 3
-                ? t('today.adv_safe_desc', 'Proceed with the scheduled 60° box squats and full protein lunch.')
-                : draft <= 6
-                ? t('today.adv_warn_desc', 'Squats will be modified to knee-friendly isometric holds and mobility drills.')
-                : t('today.adv_bad_desc', 'Dr. Mona will be flagged immediately. Skip squats and focus on passive knee decompression.')}
-            </p>
-          </div>
-        </div>
+        {/* Advisory: based on the limit the plan sets, else on the number itself */}
+        {(() => {
+          const over = painLimit !== null ? draft > painLimit : draft >= 7
+          const mid = painLimit === null && draft >= 4 && draft < 7
+          const tone = over ? 'bg-bad-tint text-bad' : mid ? 'bg-warn-tint text-warn' : 'bg-ok-tint text-ok'
+          const who = ptName || t('today.your_care_team', 'your care team')
+          return (
+            <div className={`p-4 rounded-xl text-[13px] font-medium flex gap-3 items-start ${tone}`}>
+              <ShieldCheck size={18} className="shrink-0 mt-0.5" aria-hidden />
+              <div>
+                <p className="font-bold">
+                  {over
+                    ? t('today.adv_over_title', 'Above your safe limit')
+                    : mid
+                    ? t('today.adv_mid_title', 'Take it easy today')
+                    : t('today.adv_ok_title', 'Within your safe range')}
+                </p>
+                <p className="mt-0.5 text-[12px] leading-relaxed">
+                  {over
+                    ? t('today.adv_over_desc', 'Pause the exercises that load the sore area and let {who} know.').replace('{who}', who)
+                    : mid
+                    ? t('today.adv_mid_desc', 'Keep the load light and stop if the pain grows.')
+                    : t('today.adv_ok_desc', 'Carry on with the plan as scheduled.')}
+                </p>
+              </div>
+            </div>
+          )
+        })()}
 
         <div className="flex justify-end gap-3 mt-6">
           <Btn variant="secondary" onClick={() => setOpen(false)}>

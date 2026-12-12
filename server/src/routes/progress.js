@@ -100,7 +100,7 @@ router.get('/', (req, res) => {
     .sort((a, b) => a.weekStart.localeCompare(b.weekStart))
 
   // 4. Safe limit calculation
-  // Lowest pain_limit among active plan items; defaults to 4 if none set.
+  // Lowest pain_limit among active plan items; null when no plan sets one.
   const limitRow = db
     .prepare(
       `SELECT MIN(pi.pain_limit) AS min_limit
@@ -110,7 +110,7 @@ router.get('/', (req, res) => {
     )
     .get(clientId)
 
-  const safeLimit = limitRow?.min_limit ?? 4
+  const safeLimit = limitRow?.min_limit ?? null
 
   res.json({
     data: {
