@@ -27,7 +27,7 @@ function AuthLayout({ children, wide = false }: { children: ReactNode; wide?: bo
   const cards: [Svc, string, string, string, string][] = [
     ['eat', '14:00', t('landing.lunch', 'Lunch'), t('lp.chip_eat_meta', '560 kcal · 42 g protein'), ''],
     ['move', '18:00', t('landing.lower_body', 'Lower body'), t('lp.chip_move_meta', '40 min · box squats for the knee'), 'lg:ms-10'],
-    ['recover', '21:00', t('landing.knee_mobility', 'Knee mobility'), t('lp.chip_rec_meta', "15 min · Dr. Mona's routine"), 'lg:ms-20'],
+    ['recover', '21:00', t('landing.knee_mobility', 'Knee mobility'), t('auth.chip_rec_meta', '15 min · guided by your physical therapist'), 'lg:ms-20'],
   ]
   return (
     <div className="min-h-screen grid lg:grid-cols-2">

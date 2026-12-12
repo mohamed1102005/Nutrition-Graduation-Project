@@ -469,11 +469,15 @@ export const api = {
   // --- Dashboard & Today ---
   async getTodayDashboard() {
     return apiFetch<{
-      user: { name: string }
+      date?: string
+      user?: { name: string }
+      weekOfProgram?: { current: number; total: number }
       summary: any
       plan: any[]
       nextSession: any
-      specialistNote: any
+      latestNote: { from: string; body: string; createdAt: string } | null
+      careTeam: { id: number; name: string; type: string; field: 'move' | 'eat' | 'recover' | string }[]
+      nextWorkout: { dayOfWeek: number; title: string } | null
     }>('/dashboard/today')
   },
 
@@ -494,7 +498,7 @@ export const api = {
   async getProgress(range: string = '8w') {
     return apiFetch<{
       range?: string
-      safeLimit: number
+      safeLimit: number | null
       weight: { date: string; value: number }[]
       pain: { date: string; value: number }[]
       workoutsPerWeek: { weekStart: string; count: number }[]
