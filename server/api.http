@@ -517,3 +517,62 @@ Content-Type: application/json
 
 
 
+
+# ═══════════════════════════════════════════════════════════════════════
+# Organizations: privacy, approval and seat-day billing
+# ═══════════════════════════════════════════════════════════════════════
+
+### Org admin signs in
+# @name loginOrgAdmin
+POST {{baseUrl}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "admin@apex.com", "password": "demo1234" }
+
+### Self-registered organizations are created as "pending" (invite code does not work until approved)
+POST {{baseUrl}}/api/auth/register-org
+Content-Type: application/json
+
+{ "organizationName": "New Gym", "type": "gym", "seatLimit": 20, "adminName": "Owner", "email": "owner@newgym.example", "password": "Password123!" }
+
+### Platform admin: list organizations (?approval=pending|approved|rejected)
+GET {{baseUrl}}/api/admin/orgs?approval=pending
+Authorization: Bearer {{loginAdmin.response.body.data.token}}
+
+### Platform admin: approve a pending (or rejected) organization
+POST {{baseUrl}}/api/admin/orgs/5/approve
+Authorization: Bearer {{loginAdmin.response.body.data.token}}
+Content-Type: application/json
+
+{}
+
+### Platform admin: reject a pending organization (note is shown to the org admin)
+POST {{baseUrl}}/api/admin/orgs/5/reject
+Authorization: Bearer {{loginAdmin.response.body.data.token}}
+Content-Type: application/json
+
+{ "note": "Could not verify the business." }
+
+### Org admin: create a specialist. There is no password field: the response holds a one-time
+### temporaryPassword (shown once) and the account has must_change_password = 1.
+POST {{baseUrl}}/api/org/specialists
+Authorization: Bearer {{loginOrgAdmin.response.body.data.token}}
+Content-Type: application/json
+
+{ "name": "Dr. New PT", "email": "new.pt@apex.com", "type": "physical_therapist" }
+
+### Org admin: reset a specialist's password (409 SPECIALIST_HAS_CLIENTS while members are assigned)
+POST {{baseUrl}}/api/org/specialists/9/reset-password
+Authorization: Bearer {{loginOrgAdmin.response.body.data.token}}
+
+### Org admin: activate / deactivate (409 SUSPENDED_BY_PLATFORM when the platform suspended them)
+POST {{baseUrl}}/api/org/specialists/9/deactivate
+Authorization: Bearer {{loginOrgAdmin.response.body.data.token}}
+
+### Org admin: stats (counts of 1 to 4 people come back as null; see MIN_COHORT)
+GET {{baseUrl}}/api/org/stats
+Authorization: Bearer {{loginOrgAdmin.response.body.data.token}}
+
+### Org admin: billing with the seat-day calculation (invoices carry seatDays and daysInPeriod)
+GET {{baseUrl}}/api/org/billing
+Authorization: Bearer {{loginOrgAdmin.response.body.data.token}}
