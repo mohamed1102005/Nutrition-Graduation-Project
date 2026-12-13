@@ -31,8 +31,8 @@ export function LineChart({
   const last = data.length - 1
 
   return (
-    <div ref={ref} className="w-full">
-      <svg width={w} height={H} role="img" aria-label={desc}>
+    <div ref={ref} className="w-full relative min-w-0" style={{ height: H }}>
+      <svg className="absolute left-0 top-0" width={w} height={H} role="img" aria-label={desc}>
         {safeBelow !== undefined && (
           <g>
             <rect

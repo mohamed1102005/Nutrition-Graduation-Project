@@ -17,8 +17,8 @@ export function BarChart({ labels, data, target }: BarChartProps) {
   const every = w < 420 ? Math.ceil(n / 3) : w < 600 ? Math.ceil(n / 5) : Math.ceil(n / 7)
 
   return (
-    <div ref={ref} className="w-full">
-      <svg width={w} height={H} role="img" aria-label={`Workouts per week, target ${target}. Latest week: ${data[n - 1] ?? 0}.`}>
+    <div ref={ref} className="w-full relative min-w-0" style={{ height: H }}>
+      <svg className="absolute left-0 top-0" width={w} height={H} role="img" aria-label={`Workouts per week, target ${target}. Latest week: ${data[n - 1] ?? 0}.`}>
         <g fontSize="12" fill="#5B616B">
           {[0, 2, 4, 6].map((t) => (
             <g key={t}>
