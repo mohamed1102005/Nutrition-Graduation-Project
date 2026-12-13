@@ -3,11 +3,9 @@ import { Link } from 'react-router'
 import { Search, ChevronRight } from 'lucide-react'
 import { Avatar, Btn, Card, EmptyState, Gate, inputCls, PageHead, Segment, TableSkeleton, type DemoState } from '../../ui'
 import { Flag, PainTrend } from '@/components'
+import { daysAgoText, goalText } from './parts'
 import { api } from '../../api'
 import { useLanguage } from '../../context/LanguageContext'
-
-// The API stores goals as snake_case values (lose_fat); show them as words.
-const goalLabel = (g?: string) => (g ? g.replace(/_/g, ' ').replace(/^./, (m) => m.toUpperCase()) : '—')
 
 export default function Clients() {
   const { t } = useLanguage()
@@ -45,7 +43,7 @@ export default function Clients() {
     <div>
       <PageHead
         title={t('specialist_clients.title', 'Clients')}
-        sub={`${allClients.length} ${t('specialist_clients.title', 'clients')}. ${flagged} ${t('specialist_clients.above_safe_limit', 'above safe limit.')}`}
+        sub={t('qas.cl_sub', '{n} clients. {f} above their safe pain limit.').replace('{n}', String(allClients.length)).replace('{f}', String(flagged))}
       />
       <div className="flex flex-wrap items-center gap-3 mb-5">
         <div className="relative flex-1 min-w-[220px] max-w-sm">
@@ -53,15 +51,19 @@ export default function Clients() {
           <input
             type="search"
             aria-label={t('specialist_clients.search', 'Search clients')}
-            placeholder={t('specialist_clients.search', 'Search by name or goal')}
+            placeholder={t('qas.cl_search_ph', 'Search by name or goal')}
             className={`${inputCls} pl-11`}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
         <Segment
-          label="Filter"
-          options={['All', 'Needs attention', 'On track']}
+          label={t('qas.cl_filter', 'Filter')}
+          options={[
+            { val: 'All', label: t('specialist_clients.all', 'All') },
+            { val: 'Needs attention', label: t('specialist_clients.needs_attention', 'Needs attention') },
+            { val: 'On track', label: t('specialist_clients.on_track', 'On track') },
+          ]}
           value={f}
           onChange={setF}
         />
@@ -72,11 +74,11 @@ export default function Clients() {
         state={state}
         retry={() => setReloadKey((k) => k + 1)}
         skeleton={<TableSkeleton rows={6} />}
-        empty={<Card><EmptyState title="No clients yet" text="When someone books a session with you, they show up here with their plan and pain reports." /></Card>}
+        empty={<Card><EmptyState title={t('qas.cl_empty_title', 'No clients yet')} text={t('qas.cl_empty_text', 'When someone is assigned to you, they show up here with their plan and pain reports.')} /></Card>}
       >
         {list.length === 0 ? (
           <Card>
-            <EmptyState title="No clients match" text="Try a different name, or clear the filter." action={<Btn variant="secondary" onClick={() => { setQ(''); setF('All') }}>Clear search and filter</Btn>} />
+            <EmptyState title={t('qas.cl_nomatch_title', 'No clients match')} text={t('qas.cl_nomatch_text', 'Try a different name, or clear the filter.')} action={<Btn variant="secondary" onClick={() => { setQ(''); setF('All') }}>{t('qas.cl_clear', 'Clear search and filter')}</Btn>} />
           </Card>
         ) : (
           <>
@@ -103,10 +105,10 @@ export default function Clients() {
                           <Avatar initials={c.initials} svc="recover" size={40} /> {c.name}
                         </Link>
                       </td>
-                      <td className="px-5 py-3 text-[15px] max-w-[200px]">{goalLabel(c.goal)}</td>
-                      <td className="px-5 py-3 whitespace-nowrap"><span className="num">{c.week}</span> <span className="text-ink-2">of {c.of}</span></td>
+                      <td className="px-5 py-3 text-[15px] max-w-[200px]">{goalText(t, c.goal)}</td>
+                      <td className="px-5 py-3 whitespace-nowrap"><span className="text-ink-2">{t('qas.week_of', 'Week {w} of {n}').replace('{w}', String(c.week)).replace('{n}', String(c.of))}</span></td>
                       <td className="px-5 py-3"><PainTrend c={c} /></td>
-                      <td className="px-5 py-3 text-[15px] whitespace-nowrap">{c.lastCheckin}</td>
+                      <td className="px-5 py-3 text-[15px] whitespace-nowrap">{daysAgoText(t, c.lastCheckinDays)}</td>
                       <td className="px-5 py-3"><Flag c={c} /></td>
                     </tr>
                   ))}
@@ -122,14 +124,14 @@ export default function Clients() {
                       <Avatar initials={c.initials} svc="recover" size={44} />
                       <div className="flex-1 min-w-0">
                         <p className="font-bold">{c.name}</p>
-                        <p className="text-[14px] text-ink-2 truncate">{goalLabel(c.goal)}</p>
+                        <p className="text-[14px] text-ink-2 truncate">{goalText(t, c.goal)}</p>
                       </div>
                       <ChevronRight size={20} aria-hidden />
                     </div>
                     <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[14px]">
-                      <span>Week <span className="num">{c.week}</span> of {c.of}</span>
+                      <span>{t('qas.week_of', 'Week {w} of {n}').replace('{w}', String(c.week)).replace('{n}', String(c.of))}</span>
                       <PainTrend c={c} />
-                      <span className="text-ink-2">{c.lastCheckin}</span>
+                      <span className="text-ink-2">{daysAgoText(t, c.lastCheckinDays)}</span>
                     </div>
                     <div className="mt-3"><Flag c={c} /></div>
                   </Link>

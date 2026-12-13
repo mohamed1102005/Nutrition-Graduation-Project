@@ -26,6 +26,7 @@ import {
 import { Avatar, Btn, Card, Dialog, EmptyState, Field, inputCls, SafetyCallout, Segment, Skeleton, Tabs } from '../../ui'
 import { LineChart, BarChart, Flag, PainTrend } from '@/components'
 import { api, getStoredUser } from '../../api'
+import { areaText, goalText } from './parts'
 import { useLanguage } from '../../context/LanguageContext'
 
 // One prescribed exercise. `raw` keeps the original database row so fields the
@@ -35,13 +36,19 @@ type Note = { id: number; text: string; when: string; shared: boolean; author?: 
 type Svc = 'move' | 'eat' | 'recover'
 
 const TYPE_SVC: Record<string, Svc> = { trainer: 'move', nutritionist: 'eat', physical_therapist: 'recover' }
-const TYPE_ROLE: Record<string, string> = { trainer: 'Trainer', nutritionist: 'Dietitian', physical_therapist: 'Physical Therapist' }
-const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const ROLE_KEY: Record<string, [string, string]> = {
+  trainer: ['qas.role_trainer_short', 'Trainer'],
+  nutritionist: ['qas.role_rd_short', 'Dietitian'],
+  physical_therapist: ['qas.role_pt', 'Physical Therapist'],
+}
+const roleText = (t: (k: string, f?: string) => string, type?: string) => (type && ROLE_KEY[type] ? t(ROLE_KEY[type][0], ROLE_KEY[type][1]) : type ?? '')
+const localeOf = (lang: string) => (lang === 'ar' ? 'ar-EG' : 'en-GB')
+// 1 January 2024 is a Monday: day 1 = Monday.
+const dayName = (lang: string, day: number) => new Date(2024, 0, day).toLocaleDateString(localeOf(lang), { weekday: 'short' })
 
 const initialsOf = (name = '') =>
   name.replace(/^(Dr\.|Coach)\s+/i, '').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || '?'
-const goalLabel = (g?: string) => (g ? g.replace(/_/g, ' ').replace(/^./, (m) => m.toUpperCase()) : '')
-const shortDate = (iso?: string) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '')
+const shortDate = (iso: string | undefined, lang: string) => (iso ? new Date(iso).toLocaleDateString(localeOf(lang), { day: 'numeric', month: 'short' }) : '')
 const itemToEx = (it: any): Ex => ({
   id: it.id,
   name: it.title,
@@ -55,7 +62,7 @@ const itemToEx = (it: any): Ex => ({
 })
 
 // Build the 8-week chart series from the client's daily progress logs.
-function buildCharts(logs: any[], target: number) {
+function buildCharts(logs: any[], target: number, lang: string) {
   const monday = new Date()
   monday.setHours(0, 0, 0, 0)
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7))
@@ -70,7 +77,7 @@ function buildCharts(logs: any[], target: number) {
     const to = new Date(from)
     to.setDate(to.getDate() + 7)
     const inWeek = logs.filter((l) => l.date >= iso(from) && l.date < iso(to))
-    const label = from.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+    const label = from.toLocaleDateString(localeOf(lang), { day: 'numeric', month: 'short' })
     labels.push(label)
     workouts.push(inWeek.filter((l) => l.workout_done).length)
     const lastPain = [...inWeek].reverse().find((l) => l.pain_level !== null && l.pain_level !== undefined)
@@ -136,7 +143,7 @@ function Inner({ id }: { id?: string }) {
         const logs: any[] = res.progress?.logs ?? []
         const lastLog = logs.length ? logs[logs.length - 1].date : ''
         const target = cl.daysPerWeek || 4
-        const charts = buildCharts(logs, target)
+        const charts = buildCharts(logs, target, lang)
         const plan =
           res.plans.find((p: any) => p.service === myService && p.status === 'active') ??
           res.plans.find((p: any) => p.service === myService && p.status === 'draft') ??
@@ -149,17 +156,17 @@ function Inner({ id }: { id?: string }) {
           id: cl.id,
           name: cl.name,
           initials: cl.initials || initialsOf(cl.name),
-          goal: goalLabel(cl.goal),
+          goal: goalText(t, cl.goal).replace(/^—$/, ''),
           week: cl.week,
           of: cl.of,
           age: cl.age,
           email: cl.email,
           phone: cl.phone,
-          injuries: injuries.map((i: any) => `${goalLabel(i.body_area)}${i.note ? ` · ${i.note}` : ''}`),
+          injuries: injuries.map((i: any) => `${areaText(t, i.body_area)}${i.note ? ` · ${i.note}` : ''}`),
           areas: injuries.map((i: any) => String(i.body_area || '').toLowerCase()),
           painTrend: res.progress?.painTrend ?? { now: 0, delta: 0, dir: 'flat' },
           flagged: Boolean(res.progress?.flagged),
-          lastCheckin: lastLog ? shortDate(lastLog) : '—',
+          lastCheckin: lastLog ? shortDate(lastLog, lang) : '—',
           target,
           charts,
         })
@@ -173,10 +180,10 @@ function Inner({ id }: { id?: string }) {
           (res.notes ?? []).map((n: any) => ({
             id: n.id,
             text: n.body,
-            when: shortDate(n.created_at),
+            when: shortDate(n.created_at, lang),
             shared: Boolean(n.visible_to_client),
             author: n.author_name,
-            role: TYPE_ROLE[(res.careTeam ?? []).find((m: any) => m.id === n.author_id)?.type] ?? undefined,
+            role: roleText(t, (res.careTeam ?? []).find((m: any) => m.id === n.author_id)?.type) || undefined,
           }))
         )
         const next = (sched.slots ?? []).find((s: any) => s.booking?.status === 'confirmed' && s.booking.client?.id === cl.id)
@@ -188,7 +195,7 @@ function Inner({ id }: { id?: string }) {
         if (active) setLoad('error')
       })
     return () => { active = false }
-  }, [id, reloadKey, myService])
+  }, [id, reloadKey, myService, lang])
 
   if (load === 'loading') return <Skeleton className="h-[480px]" />
 
@@ -268,7 +275,7 @@ function Inner({ id }: { id?: string }) {
     try {
       const res = await api.addSpecialistNote(c.id, { body: draft.trim(), visibleToClient: shared })
       const n = res.note
-      setNotes([{ id: n.id, text: n.body, when: shortDate(n.createdAt), shared: n.visibleToClient, author: n.authorName, role: TYPE_ROLE[me?.type] }, ...notes])
+      setNotes([{ id: n.id, text: n.body, when: shortDate(n.createdAt, lang), shared: n.visibleToClient, author: n.authorName, role: roleText(t, me?.type) }, ...notes])
       setDraft('')
     } catch (err: any) {
       setNoteErr(err?.message || (t('client_detail.t_could_not_save_the_note_please', 'Could not save the note. Please try again.')))
@@ -313,7 +320,7 @@ function Inner({ id }: { id?: string }) {
               </div>
 
               <p className="text-sm text-ink-2 font-medium">
-                {c.injuries.length ? `${c.injuries.join(', ')} · ` : ''}{t('client_detail.t_week', 'Week')} <strong className="text-ink num">{c.week}</strong> {t('client_detail.t_of', 'of')} {c.of}{c.goal ? ` (${c.goal})` : ''}
+                {c.injuries.length ? `${c.injuries.join('; ')} · ` : ''}{t('client_detail.t_week', 'Week')} <strong className="text-ink num">{c.week}</strong> {t('client_detail.t_of', 'of')} {c.of}{c.goal ? ` (${c.goal})` : ''}
               </p>
 
               <div className="flex flex-wrap items-center gap-4 text-xs text-ink-2 pt-1">
@@ -360,7 +367,7 @@ function Inner({ id }: { id?: string }) {
 
       {/* Clinical Section Tabs */}
       <Tabs
-        label="Clinical Chart Sections"
+        label={t('qas.cd_sections', 'Client record sections')}
         value={tab}
         onChange={setTab}
         tabs={[
@@ -416,7 +423,7 @@ function Inner({ id }: { id?: string }) {
                       </div>
                       <div>
                         <p className="font-bold text-sm text-ink">{m.name}{m.id === me?.id ? (t('client_detail.t_you', ' (You)')) : ''}</p>
-                        <p className="text-xs text-ink-2">{TYPE_ROLE[m.type] ?? m.type}</p>
+                        <p className="text-xs text-ink-2">{roleText(t, m.type)}</p>
                       </div>
                     </div>
                   </li>
@@ -468,7 +475,7 @@ function Inner({ id }: { id?: string }) {
                 {[...ex].sort((a, b) => a.day - b.day).map((e, i, arr) => (
                   <Fragment key={e.id}>
                   {(i === 0 || arr[i - 1].day !== e.day) && (
-                    <li className="pt-3 text-xs font-bold uppercase tracking-wide text-ink-2" aria-hidden>{DAY_NAMES[e.day - 1] ?? `Day ${e.day}`}</li>
+                    <li className="pt-3 text-xs font-bold uppercase tracking-wide text-ink-2" aria-hidden>{dayName(lang, e.day)}</li>
                   )}
                   <li
                     className="p-4 rounded-xl border border-line bg-paper/20 hover:bg-white transition flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -562,7 +569,7 @@ function Inner({ id }: { id?: string }) {
                 {t('wpc.default_limit', 'Default limit for new movements (every movement keeps its own)')}
               </label>
               <Segment
-                label="Safe pain limit"
+                label={t('qas.cd_safe_limit', 'Safe pain limit')}
                 options={['2', '3', '4', '5']}
                 value={limit}
                 onChange={(v) => dirty(() => setLimit(v))}
@@ -758,7 +765,7 @@ function Inner({ id }: { id?: string }) {
           <Field label={t('client_detail.t_day_of_the_week', 'Day of the week')}>
             {(p) => (
               <select {...p} className={inputCls} value={nf.day} onChange={(e) => setNf({ ...nf, day: e.target.value })}>
-                {DAY_NAMES.map((d, i) => <option key={d} value={i + 1}>{d}</option>)}
+                {[1, 2, 3, 4, 5, 6, 7].map((d) => <option key={d} value={d}>{dayName(lang, d)}</option>)}
               </select>
             )}
           </Field>
