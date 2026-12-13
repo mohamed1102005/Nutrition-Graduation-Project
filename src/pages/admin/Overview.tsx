@@ -86,10 +86,26 @@ export default function AdminOverview() {
       ] as const)
     : []
 
+  // The feed text is built on the server in English; known sentence shapes are translated here.
+  const activityText = (d: string) => {
+    const rules: [RegExp, string, string][] = [
+      [/^(.+) created an account$/, 'qaa.act_registered', '{a} created an account'],
+      [/^(.+) booked a session with (.+)$/, 'qaa.act_booked', '{a} booked a session with {b}'],
+      [/^(.+) subscribed to (.+) plan$/, 'qaa.act_subscribed', '{a} subscribed to {b} plan'],
+      [/^(.+) updated (\w+) plan for (.+)$/, 'qaa.act_plan', '{a} updated {b} plan for {c}'],
+      [/^(.+) applied as a (.+)$/, 'qaa.act_applied', '{a} applied as a {b}'],
+    ]
+    for (const [re, key, fb] of rules) {
+      const m = d.match(re)
+      if (m) return t(key, fb).replace('{a}', m[1]).replace('{b}', m[2] ?? '').replace('{c}', m[3] ?? '')
+    }
+    return d
+  }
+
   const activity = (data?.recentActivity ?? []).map((a: any) => ({
     Icon: getIconForType(a.type),
     svc: getSvcForType(a.svc_or_role),
-    text: a.description as string,
+    text: activityText(a.description as string),
     when: formatRelativeTime(a.timestamp, t),
   }))
 

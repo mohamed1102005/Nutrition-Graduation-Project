@@ -134,7 +134,7 @@ export default function OrgBillingPage() {
                       v === null || v === undefined ? '-' : k.unit === '%' ? `${Math.round(Number(v) * 1000) / 10}%` : `${v}${k.unit ? ` ${k.unit}` : ''}`
                     return (
                       <div key={k.key ?? k.label} className="p-4 rounded-xl border border-line">
-                        <p className="text-[12px] font-semibold text-ink-2">{k.label}</p>
+                        <p className="text-[12px] font-semibold text-ink-2">{t(`qaa.kpi_${k.key}`, k.label)}</p>
                         {k.suppressed ? (
                           <p className="text-[13px] text-ink-2 mt-2">{t('billing.too_few_short', 'Hidden: fewer than 5 members')}</p>
                         ) : (
