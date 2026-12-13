@@ -225,7 +225,7 @@ async function runTests() {
   assert.ok(typeof rev.allTimeGrossRevenue === 'number' && rev.allTimeGrossRevenue > 0, 'All-time gross revenue must be positive')
 
   // finance.js "gross revenue" = cash in = paid memberships + session/package payments
-  // (net of refunds) + organization seat invoices.
+  // (net of refunds) + PAID organization seat invoices.
   const subRevFinance = testDb.prepare(`
     SELECT COALESCE(SUM(price_egp), 0) AS total
     FROM subscriptions
@@ -238,7 +238,7 @@ async function runTests() {
     WHERE status = 'paid'
   `).get()?.total ?? 0
 
-  const orgRevFinance = testDb.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM org_invoices`).get()?.total ?? 0
+  const orgRevFinance = testDb.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM org_invoices WHERE status = 'paid'`).get()?.total ?? 0
 
   const financeOverviewGross = subRevFinance + sessRevFinance + orgRevFinance
   assert.strictEqual(rev.allTimeGrossRevenue, financeOverviewGross, 'metrics.js allTimeGrossRevenue must exactly equal finance overview revenue')
