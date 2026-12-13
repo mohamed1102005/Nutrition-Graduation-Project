@@ -411,7 +411,8 @@ router.get('/admin/tickets', requireAuth, requireRole('admin'), (req, res) => {
   const rows = db.prepare(query).all(...params)
 
   // Platform support metrics
-  const totalOpen = db.prepare(`SELECT COUNT(*) AS c FROM support_tickets WHERE status IN ('open', 'in_progress')`).get().c
+  // 'Open' here is exactly the Open tab (not yet picked up); picked-up tickets are counted under In Progress.
+  const totalOpen = db.prepare(`SELECT COUNT(*) AS c FROM support_tickets WHERE status = 'open'`).get().c
   const urgentCount = db.prepare(`SELECT COUNT(*) AS c FROM support_tickets WHERE status != 'resolved' AND status != 'closed' AND priority IN ('urgent', 'high')`).get().c
   const inProgressCount = db.prepare(`SELECT COUNT(*) AS c FROM support_tickets WHERE status = 'in_progress'`).get().c
   const resolvedCount = db.prepare(`SELECT COUNT(*) AS c FROM support_tickets WHERE status IN ('resolved', 'closed')`).get().c

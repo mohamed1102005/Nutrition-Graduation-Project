@@ -44,6 +44,7 @@ const getNavItems = (t: (key: string, fallback?: string) => string) => ({
     { to: '/app/finance/transactions', label: t('nav.ledger'), Icon: ReceiptText },
     { to: '/app/finance/payouts', label: t('nav.payouts'), Icon: Coins },
     { to: '/app/finance/subscriptions', label: t('nav.subscriptions'), Icon: CreditCard },
+    { to: '/app/finance/invoices', label: t('qaa.nav_invoices', 'Org invoices'), Icon: Building2 },
   ],
   OrgAdmin: [
     { to: '/app/org', label: t('nav.dashboard', 'Dashboard'), Icon: LayoutDashboard },

@@ -111,6 +111,7 @@ const FinanceOverview = load(() => import('./pages/finance/Overview'))
 const FinanceTransactions = load(() => import('./pages/finance/Transactions'))
 const FinancePayouts = load(() => import('./pages/finance/Payouts'))
 const FinanceSubscriptions = load(() => import('./pages/finance/Subscriptions'))
+const FinanceInvoices = load(() => import('./pages/finance/Invoices'))
 const OrgDashboard = load(() => import('./pages/org/Dashboard'))
 const OrgMembers = load(() => import('./pages/org/Members'))
 const OrgSpecialists = load(() => import('./pages/org/Specialists'))
@@ -220,6 +221,7 @@ export const router = createBrowserRouter([
       { path: 'finance/transactions', Component: only(['Finance', 'Admin'], FinanceTransactions) },
       { path: 'finance/payouts', Component: only(['Finance', 'Admin'], FinancePayouts) },
       { path: 'finance/subscriptions', Component: only(['Finance', 'Admin'], FinanceSubscriptions) },
+      { path: 'finance/invoices', Component: only(['Finance', 'Admin'], FinanceInvoices) },
       // Org admin portal routes
       { path: 'org', Component: only('OrgAdmin', OrgDashboard) },
       { path: 'org/members', Component: only('OrgAdmin', OrgMembers) },

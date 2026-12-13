@@ -110,8 +110,10 @@ export function computeActiveMembers(db, memberIds, from, to, granularity) {
 
   // Series over buckets
   const buckets = generateBuckets(from, to, granularity)
+  // Distinct members per bucket: a member active on three days of one week counts once
+  // for that week (summing daily distinct counts would push a week above the cohort size).
   const seriesSql = `
-    SELECT act_date AS date, COUNT(DISTINCT client_id) AS value FROM (
+    SELECT act_date, client_id FROM (
       SELECT date AS act_date, client_id FROM item_completions 
       WHERE status = 'done' AND date BETWEEN ? AND ? AND client_id IN (${idPlaceholders})
       UNION
@@ -121,21 +123,17 @@ export function computeActiveMembers(db, memberIds, from, to, granularity) {
       SELECT DATE(datetime(created_at, '+${CAIRO_OFFSET_HOURS} hours')) AS act_date, client_id FROM bookings 
       WHERE DATE(datetime(created_at, '+${CAIRO_OFFSET_HOURS} hours')) BETWEEN ? AND ? AND client_id IN (${idPlaceholders})
     )
-    GROUP BY act_date
   `
   const rawRows = db.prepare(seriesSql).all(...params)
 
-  const dataMap = new Map()
-  if (granularity === 'day') {
-    rawRows.forEach((r) => dataMap.set(r.date, { value: r.value }))
-  } else {
-    // Group raw days into week buckets
-    rawRows.forEach((r) => {
-      const weekBucket = getWeekStart(r.date)
-      const existing = dataMap.get(weekBucket)?.value ?? 0
-      dataMap.set(weekBucket, { value: existing + r.value })
-    })
+  const perBucket = new Map()
+  for (const r of rawRows) {
+    const key = granularity === 'day' ? r.act_date : getWeekStart(r.act_date)
+    if (!perBucket.has(key)) perBucket.set(key, new Set())
+    perBucket.get(key).add(r.client_id)
   }
+  const dataMap = new Map()
+  perBucket.forEach((set, key) => dataMap.set(key, { value: set.size }))
 
   function getWeekStart(dStr) {
     const d = new Date(dStr + 'T00:00:00Z')
@@ -607,13 +605,14 @@ export function computeRevenue(db, from, to) {
       )
       .get(from, to)?.total ?? 0
 
-  // Seat invoices issued to organizations in range
+  // Seat invoices PAID by organizations in range (issued-but-unpaid is not cash)
   const orgRevenue =
     db
       .prepare(
         `SELECT COALESCE(SUM(amount_egp), 0) AS total
          FROM org_invoices
-         WHERE DATE(datetime(issued_at, '+${CAIRO_OFFSET_HOURS} hours')) BETWEEN ? AND ?`
+         WHERE status = 'paid' AND paid_at IS NOT NULL
+           AND DATE(datetime(paid_at, '+${CAIRO_OFFSET_HOURS} hours')) BETWEEN ? AND ?`
       )
       .get(from, to)?.total ?? 0
 
@@ -633,7 +632,7 @@ export function computeRevenue(db, from, to) {
     db.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM payments WHERE status = 'paid'`).get()?.total ?? 0
 
   const allTimeOrgRevenue =
-    db.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM org_invoices`).get()?.total ?? 0
+    db.prepare(`SELECT COALESCE(SUM(amount_egp), 0) AS total FROM org_invoices WHERE status = 'paid'`).get()?.total ?? 0
 
   const allTimeGrossRevenue = allTimeSubRevenue + allTimeSessionRevenue + allTimeOrgRevenue
 
@@ -846,7 +845,13 @@ export function getAnalytics(scope = { type: 'all' }, rangeParams = {}, customDb
   // 1. Active Members
   const currActive = computeActiveMembers(db, memberIds, from, to, granularity)
   const prevActive = computeActiveMembers(db, memberIds, previous.from, previous.to, granularity)
-  const activeKpi = withDelta(currActive.count, prevActive.count)
+  // An org with fewer than MIN_COHORT members: who was active when is a description of
+  // one to four named people, so activity counts and series are hidden.
+  const smallOrg = scope.type === 'organization' && cohortSize < MIN_COHORT
+  const activeKpi = smallOrg
+    ? suppress(withDelta(currActive.count, prevActive.count), cohortSize)
+    : withDelta(currActive.count, prevActive.count)
+  if (smallOrg) currActive.series = currActive.series.map((p) => ({ ...p, value: null }))
 
   // 2. Adherence
   const currAdherence = computeAdherence(db, memberIds, from, to, cairoToday)
@@ -859,7 +864,12 @@ export function getAnalytics(scope = { type: 'all' }, rangeParams = {}, customDb
   // 3. Sessions
   const currSessions = computeSessions(db, memberIds, from, to, granularity)
   const prevSessions = computeSessions(db, memberIds, previous.from, previous.to, granularity)
-  const sessionsKpi = withDelta(currSessions.completed, prevSessions.completed)
+  const sessionsKpi = smallOrg
+    ? suppress(withDelta(currSessions.completed, prevSessions.completed), cohortSize)
+    : withDelta(currSessions.completed, prevSessions.completed)
+  if (smallOrg) {
+    currSessions.series = currSessions.series.map((p) => ({ ...p, completed: null, confirmed: null, cancelled: null }))
+  }
 
   // 4. Stock metrics ("As of" range end vs previous range end)
   const currStock = computeStockMetricsAsOf(db, scope, to)

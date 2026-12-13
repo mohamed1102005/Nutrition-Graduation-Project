@@ -985,6 +985,28 @@ export const api = {
     })
   },
 
+  async getFinanceOrgInvoices() {
+    return apiFetch<{
+      invoices: {
+        id: number
+        organization_id: number
+        organization_name: string
+        period_start: string
+        period_end: string
+        seats_billed: number
+        seat_days: number | null
+        days_in_period: number | null
+        seat_price_egp: number
+        amount_egp: number
+        status: 'issued' | 'paid'
+        reference: string
+        issued_at: string
+        paid_at: string | null
+        paid_reference: string | null
+      }[]
+    }>('/finance/org-invoices')
+  },
+
   async markOrgInvoicePaid(invoiceId: number, reference?: string) {
     return apiFetch<{ invoice: any }>(`/finance/org-invoices/${invoiceId}/pay`, {
       method: 'PATCH',

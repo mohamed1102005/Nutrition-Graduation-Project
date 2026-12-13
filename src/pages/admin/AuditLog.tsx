@@ -14,6 +14,7 @@ const KNOWN = [
   'support.action_suspend_user', 'support.action_cancel_booking', 'support.action_flag_refund', 'support.action_reassign_specialist',
   'support.ticket_updated', 'support.reply_sent', 'support.note_added',
   'finance.payout_settled', 'finance.invoice_issued', 'finance.invoice_paid',
+  'org.approved', 'org.rejected', 'org.updated',
 ]
 
 /** Read-only trail of what staff did: who, what, to whom, when. */
@@ -43,7 +44,8 @@ export default function AuditLog() {
     return () => clearTimeout(h)
   }, [group, q])
 
-  const label = (action: string) => (KNOWN.includes(action) ? t(`wpe.audit_${action.replace('.', '_')}`, action) : action)
+  const label = (action: string) =>
+    KNOWN.includes(action) ? t(`${action.startsWith('org.') ? 'qaa' : 'wpe'}.audit_${action.replace('.', '_')}`, action) : action
   const when = (iso: string) =>
     new Date(iso).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   const detail = (d: Entry['details']) =>
@@ -68,6 +70,7 @@ export default function AuditLog() {
             <option value="specialist.">{t('wpe.audit_area_specialists', 'Specialists')}</option>
             <option value="support.">{t('wpe.audit_area_support', 'Support')}</option>
             <option value="finance.">{t('wpe.audit_area_finance', 'Finance')}</option>
+            <option value="org.">{t('qaa.audit_area_orgs', 'Organizations')}</option>
           </select>
           <input
             type="search"

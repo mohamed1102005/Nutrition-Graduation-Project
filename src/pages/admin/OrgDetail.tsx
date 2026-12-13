@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router'
 import { ArrowLeft, Building2, Check, FilePlus2, ShieldCheck } from 'lucide-react'
 import { Btn, Card, EmptyState, Field, Gate, Skeleton, inputCls, type DemoState } from '../../ui'
 import { api, type OrgInvoice } from '../../api'
+import MarkInvoicePaidDialog from '../../components/MarkInvoicePaidDialog'
 import { useLanguage } from '../../context/LanguageContext'
 
 type Detail = Awaited<ReturnType<typeof api.getAdminOrg>>
@@ -25,6 +26,7 @@ export default function AdminOrgDetail() {
   const [busy, setBusy] = useState(false)
   const [rejectNote, setRejectNote] = useState('')
   const [rejecting, setRejecting] = useState(false)
+  const [payInvoice, setPayInvoice] = useState<OrgInvoice | null>(null)
 
   const load = () => {
     if (!id) return
@@ -274,7 +276,7 @@ export default function AdminOrgDetail() {
                           </td>
                           <td className="py-3 text-end">
                             {i.status === 'issued' && (
-                              <Btn variant="secondary" disabled={busy} onClick={() => run(() => api.markOrgInvoicePaid(i.id), t('orgs.marked_paid', 'Invoice marked as paid.'))}>
+                              <Btn variant="secondary" disabled={busy} onClick={() => setPayInvoice(i)}>
                                 {t('orgs.mark_paid', 'Mark paid')}
                               </Btn>
                             )}
@@ -289,6 +291,11 @@ export default function AdminOrgDetail() {
           </>
         )}
       </Gate>
+      <MarkInvoicePaidDialog
+        invoice={payInvoice && data ? { id: payInvoice.id, orgName: data.organization.name, amountEgp: payInvoice.amountEgp, period: `${day(payInvoice.periodStart)} - ${day(payInvoice.periodEnd)}` } : null}
+        onClose={() => setPayInvoice(null)}
+        onDone={(text) => { setPayInvoice(null); setMsg({ ok: true, text }); load() }}
+      />
     </div>
   )
 }

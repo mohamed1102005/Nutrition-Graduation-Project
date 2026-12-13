@@ -126,7 +126,8 @@ router.get('/overview', (_req, res) => {
      WHERE status = 'paid' GROUP BY day`
   ).all().forEach((r) => addToWeek(r.day, 'sessions', r.total))
   db.prepare(
-    `SELECT ${cairoDay('issued_at')} AS day, SUM(amount_egp) AS total FROM org_invoices GROUP BY day`
+    `SELECT ${cairoDay('paid_at')} AS day, SUM(amount_egp) AS total FROM org_invoices
+     WHERE status = 'paid' AND paid_at IS NOT NULL GROUP BY day`
   ).all().forEach((r) => addToWeek(r.day, 'organizations', r.total))
 
   const weeklyTrend = []
@@ -481,7 +482,8 @@ router.get('/org-invoices', (_req, res) => {
   const invoices = db
     .prepare(
       `SELECT i.id, i.organization_id, o.name AS organization_name, i.period_start, i.period_end,
-              i.seats_billed, i.seat_price_egp, i.amount_egp, i.status, i.reference, i.issued_at, i.paid_at
+              i.seats_billed, i.seat_days, i.days_in_period, i.seat_price_egp, i.amount_egp, i.status, i.reference,
+              i.issued_at, i.paid_at, i.paid_reference
        FROM org_invoices i JOIN organizations o ON o.id = i.organization_id
        ORDER BY i.period_start DESC, o.name ASC`
     )
