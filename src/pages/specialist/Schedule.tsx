@@ -8,13 +8,13 @@ import { useLanguage } from '../../context/LanguageContext'
 // database once the specialist opens it, so "Closed" cells have no slot yet.
 type Cell = { id: number; booked: boolean; booking?: { id: number; status: string; client: { id: number; name: string }; topic: string; clientJoined: boolean } }
 
-const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const FIRST = 8 * 60
 const rows = Array.from({ length: 28 }, (_, i) => FIRST + i * 30) // 08:00 to 21:30
 const hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
-const t12 = (m: number) => {
+const t12Raw = (m: number, ar = false) => {
   const h = Math.floor(m / 60)
-  return `${h % 12 || 12}:${String(m % 60).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
+  const mark = ar ? (h < 12 ? 'ص' : 'م') : h < 12 ? 'AM' : 'PM'
+  return `${h % 12 || 12}:${String(m % 60).padStart(2, '0')} ${mark}`
 }
 
 // The grid is always in Cairo time, wherever the browser is. A "week start" is the Cairo Monday as a
@@ -55,7 +55,11 @@ const slotStart = (start: Date, d: number, m: number) => {
 const NO_SHOW_GRACE_MS = 15 * 60 * 1000
 
 export default function Schedule() {
-  const { t } = useLanguage()
+  const { t, lang, isRtl } = useLanguage()
+  const loc = lang === 'ar' ? 'ar-EG' : 'en-GB'
+  // 1 January 2024 is a Monday.
+  const dayNames = [0, 1, 2, 3, 4, 5, 6].map((i) => new Date(2024, 0, 1 + i).toLocaleDateString(loc, { weekday: 'short' }))
+  const t12 = (m: number) => t12Raw(m, lang === 'ar')
   const [week, setWeek] = useState(0)
   const [day, setDay] = useState(() => todayIndex())
   const [cells, setCells] = useState<Record<string, Cell>>({})
@@ -64,10 +68,11 @@ export default function Schedule() {
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirmNoShow, setConfirmNoShow] = useState(false)
+  const [confirmCancel, setConfirmCancel] = useState(false)
 
   const start = weekStart(week)
   const key = (d: number, m: number) => `${d}-${hm(m)}`
-  const dateLabel = (d: number) => dayDate(start, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  const dateLabel = (d: number) => dayDate(start, d).toLocaleDateString(loc, { day: 'numeric', month: 'short', timeZone: 'UTC' })
   const isPast = (d: number, m: number) => slotStart(start, d, m).getTime() <= Date.now()
 
   const load = useCallback(() => {
@@ -156,7 +161,7 @@ export default function Schedule() {
   const pickStarted = pickStart ? pickStart.getTime() <= Date.now() : false
   const noShowFrom = pickStart ? new Date(pickStart.getTime() + NO_SHOW_GRACE_MS) : null
   const noShowOpen = noShowFrom ? noShowFrom.getTime() <= Date.now() : false
-  const timeLabel = (d: Date) => d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' })
+  const timeLabel = (d: Date) => d.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' })
 
   return (
     <div>
@@ -167,11 +172,11 @@ export default function Schedule() {
       {msg && <p role="status" className="mb-4 rounded-xl bg-sand font-semibold px-4 py-3">{msg}</p>}
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <div className="inline-flex items-center gap-1">
-          <button aria-label="Previous week" onClick={() => setWeek(week - 1)} className="size-11 rounded-xl border border-line bg-white grid place-items-center cursor-pointer"><ChevronLeft size={20} /></button>
+          <button aria-label={t('qas.sch_prev', 'Previous week')} onClick={() => setWeek(week - 1)} className="size-11 rounded-xl border border-line bg-white grid place-items-center cursor-pointer">{isRtl ? <ChevronRight size={20} /> : <ChevronLeft size={20} />}</button>
           <button onClick={() => setWeek(0)} className="min-h-11 px-4 rounded-xl border border-line bg-white font-bold cursor-pointer">{t('schedule.this_week', 'This week')}</button>
-          <button aria-label="Next week" onClick={() => setWeek(week + 1)} className="size-11 rounded-xl border border-line bg-white grid place-items-center cursor-pointer"><ChevronRight size={20} /></button>
+          <button aria-label={t('qas.sch_next', 'Next week')} onClick={() => setWeek(week + 1)} className="size-11 rounded-xl border border-line bg-white grid place-items-center cursor-pointer">{isRtl ? <ChevronLeft size={20} /> : <ChevronRight size={20} />}</button>
         </div>
-        <ul className="flex flex-wrap gap-x-4 gap-y-2 text-[14px]" aria-label="Legend">
+        <ul className="flex flex-wrap gap-x-4 gap-y-2 text-[14px]" aria-label={t('qas.sch_legend', 'Legend')}>
           <li className="inline-flex items-center gap-2"><span className={`size-4 rounded ${booked.bg}`} aria-hidden /> {t('schedule.legend_booked', 'Booked')} ({bookedCount})</li>
           <li className="inline-flex items-center gap-2"><span className="size-4 rounded bg-sand border border-line" aria-hidden /> {t('schedule.legend_completed', 'Completed')} ({doneCount})</li>
           <li className="inline-flex items-center gap-2"><span className="size-4 rounded border border-dashed border-ink/50" aria-hidden /> {t('schedule.open', 'Open')} ({openCount})</li>
@@ -180,7 +185,7 @@ export default function Schedule() {
 
       <Gate state={state} retry={load} skeleton={<Skeleton className="h-[520px]" />} empty={<Skeleton className="h-[520px]" />}>
         <Card className="hidden md:block overflow-x-auto">
-          <div className="min-w-[860px] grid grid-cols-[64px_repeat(7,1fr)]">
+          <div className="min-w-[860px] grid grid-cols-[72px_repeat(7,1fr)]">
             <div className="border-b border-line" />
             {dayNames.map((n, d) => {
               const today = week === 0 && d === todayIndex()
@@ -193,7 +198,7 @@ export default function Schedule() {
             })}
             {rows.map((m) => (
               <div key={m} className="contents">
-                <div className="text-[13px] text-ink-2 num px-2 pt-1 text-right border-r border-line h-12">{m % 60 === 0 ? t12(m) : ''}</div>
+                <div className="text-[12px] text-ink-2 num px-1 pt-1 text-end border-e border-line h-12 whitespace-nowrap">{m % 60 === 0 ? t12(m) : ''}</div>
                 {dayNames.map((_, d) => (
                   <div key={d} className={`p-0.5 h-12 ${m % 60 === 0 ? 'border-t border-line' : ''}`}>{cell(d, m)}</div>
                 ))}
@@ -203,7 +208,7 @@ export default function Schedule() {
         </Card>
 
         <div className="md:hidden">
-          <div role="radiogroup" aria-label="Day" className="grid grid-cols-7 gap-1.5 mb-4">
+          <div role="radiogroup" aria-label={t('qas.sch_day', 'Day')} className="grid grid-cols-7 gap-1.5 mb-4">
             {dayNames.map((n, d) => (
               <button key={n} role="radio" aria-checked={day === d} onClick={() => setDay(d)} className={`min-h-14 rounded-xl border flex flex-col items-center justify-center cursor-pointer ${day === d ? 'bg-ink text-white border-ink' : 'bg-white border-line'}`}>
                 <span className="text-[13px] font-semibold">{n}</span>
@@ -245,10 +250,10 @@ export default function Schedule() {
                 {pb.status === 'confirmed' && pickStarted && !pb.clientJoined && !noShowOpen && noShowFrom && (
                   <p className="mt-2 text-ink-2">{t('wpc.noshow_wait', 'You can mark a no-show from {time}, 15 minutes after the session starts.').replace('{time}', timeLabel(noShowFrom))}</p>
                 )}
-                <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
+                <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap gap-3 mt-6 sm:justify-end [&>*]:shrink-0 [&>*]:whitespace-nowrap">
                   <Btn variant="secondary" onClick={() => setPick(null)}>{t('common.close', 'Close')}</Btn>
                   {pb.status === 'confirmed' && !pickStarted && (
-                    <Btn variant="secondary" disabled={busy} onClick={() => run(() => api.specialistCancelBooking(pb.id), t('schedule.cancelled_msg', 'Session cancelled. The client was notified.'))}>
+                    <Btn variant="secondary" disabled={busy} onClick={() => setConfirmCancel(true)}>
                       {t('schedule.cancel_session', 'Cancel session')}
                     </Btn>
                   )}
@@ -268,7 +273,7 @@ export default function Schedule() {
             ) : pc ? (
               <>
                 <p className="text-ink-2 mt-2">{t('schedule.open_desc', 'Nobody has booked this time. Block it if you are not available.')}</p>
-                <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
+                <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap gap-3 mt-6 sm:justify-end [&>*]:shrink-0 [&>*]:whitespace-nowrap">
                   <Btn variant="secondary" onClick={() => setPick(null)}>{t('schedule.leave_open', 'Leave open')}</Btn>
                   <Btn disabled={busy} onClick={() => run(() => api.blockSlot(pc.id), t('schedule.slot_blocked_msg', 'Slot blocked. Clients cannot book it.'))}>
                     {t('schedule.block_time_btn', 'Block this time')}
@@ -278,7 +283,7 @@ export default function Schedule() {
             ) : (
               <>
                 <p className="text-ink-2 mt-2">{t('schedule.blocked_desc', 'Clients cannot book this time.')}</p>
-                <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
+                <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap gap-3 mt-6 sm:justify-end [&>*]:shrink-0 [&>*]:whitespace-nowrap">
                   <Btn variant="secondary" onClick={() => setPick(null)}>{t('schedule.keep_blocked', 'Keep closed')}</Btn>
                   <Btn disabled={busy} onClick={() => run(() => api.openSlot(pickStart.toISOString()), t('schedule.slot_opened_msg', 'Slot opened. Clients can book it now.'))}>
                     {t('schedule.open_slot_btn', 'Open this slot')}
@@ -290,9 +295,25 @@ export default function Schedule() {
         )}
       </Dialog>
 
+      <Dialog open={confirmCancel} onClose={() => setConfirmCancel(false)} title={t('qas.sch_cancel_title', 'Cancel this session?')}>
+        <p className="text-ink-2">{t('qas.sch_cancel_body', '{name} will be refunded in full and told the session is cancelled. You cannot undo this.').replace('{name}', pb?.client.name ?? '')}</p>
+        <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
+          <Btn variant="secondary" onClick={() => setConfirmCancel(false)}>{t('qas.sch_keep', 'Keep the session')}</Btn>
+          <Btn
+            disabled={busy || !pb}
+            onClick={() => {
+              setConfirmCancel(false)
+              if (pb) run(() => api.specialistCancelBooking(pb.id), t('qas.sch_cancelled_msg', 'Session cancelled. The client was refunded and notified.'))
+            }}
+          >
+            {t('schedule.cancel_session', 'Cancel session')}
+          </Btn>
+        </div>
+      </Dialog>
+
       <Dialog open={confirmNoShow} onClose={() => setConfirmNoShow(false)} title={t('wpc.noshow_title', 'Mark this client as a no-show?')}>
         <p className="text-ink-2">{t('wpc.noshow_body', '{name} will lose this session and it will be paid to you. Only confirm if they never joined the session room.').replace('{name}', pb?.client.name ?? '')}</p>
-        <div className="flex flex-col-reverse sm:flex-row gap-3 mt-6 sm:justify-end">
+        <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap gap-3 mt-6 sm:justify-end [&>*]:shrink-0 [&>*]:whitespace-nowrap">
           <Btn variant="secondary" onClick={() => setConfirmNoShow(false)}>{t('client_detail.t_cancel', 'Cancel')}</Btn>
           <Btn
             disabled={busy || !pb}

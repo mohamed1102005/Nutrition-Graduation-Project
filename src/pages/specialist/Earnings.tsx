@@ -126,13 +126,13 @@ export default function Earnings() {
                 {t('earn.weekly_sub', 'Your share after the {pct}% platform fee, last 12 weeks.').replace('{pct}', String(Math.round(data.commissionRate * 100)))}
               </p>
               <LineChart
-                labels={weekly.map((w) => w.weekLabel)}
+                labels={weekly.map((w) => String(w.weekLabel).replace(/^W(\d+)$/, (_, n) => t('qas.wk', 'W{n}').replace('{n}', n)))}
                 data={points}
                 min={0}
                 max={maxP}
                 ticks={ticks}
-                unit="EGP"
-                desc="Weekly earnings"
+                unit={cur}
+                desc={t('earn.weekly', 'Earnings by week')}
                 color="#14161A"
               />
               <p className="text-[13px] text-ink-2 mt-4">

@@ -74,6 +74,15 @@ const translations: Record<Language, Record<string, string>> = {
     'qas.wa_reason_none': 'No reason was written. Contact the review team below.',
     'qas.wa_resubmit': 'Send for review again',
     'qas.wa_resubmitting': 'Sending...',
+    'qas.sch_prev': 'Previous week',
+    'qas.sch_next': 'Next week',
+    'qas.sch_legend': 'Legend',
+    'qas.sch_day': 'Day',
+    'qas.sch_cancel_title': 'Cancel this session?',
+    'qas.sch_cancel_body': '{name} will be refunded in full and told the session is cancelled. You cannot undo this.',
+    'qas.sch_keep': 'Keep the session',
+    'qas.sch_cancelled_msg': 'Session cancelled. The client was refunded and notified.',
+    'qas.wk': 'W{n}',
     // qas:end
     // Landing page
     'pricing.starter_f1': 'Plan from a trainer or dietitian',
@@ -2549,6 +2558,15 @@ const translations: Record<Language, Record<string, string>> = {
     'qas.wa_reason_none': 'لم يُكتب سبب. تواصل مع فريق المراجعة عبر البريد أدناه.',
     'qas.wa_resubmit': 'إرسال للمراجعة مرة أخرى',
     'qas.wa_resubmitting': 'جارٍ الإرسال...',
+    'qas.sch_prev': 'الأسبوع السابق',
+    'qas.sch_next': 'الأسبوع التالي',
+    'qas.sch_legend': 'دليل الألوان',
+    'qas.sch_day': 'اليوم',
+    'qas.sch_cancel_title': 'إلغاء هذه الجلسة؟',
+    'qas.sch_cancel_body': 'سيُردّ كامل المبلغ إلى {name} وسيُبلَّغ بإلغاء الجلسة. لا يمكن التراجع عن ذلك.',
+    'qas.sch_keep': 'الإبقاء على الجلسة',
+    'qas.sch_cancelled_msg': 'تم إلغاء الجلسة. تم رد المبلغ للعميل وإبلاغه.',
+    'qas.wk': 'أ{n}',
     // qas:end
     // Landing page
     'pricing.starter_f1': 'خطة من مدرب أو أخصائي تغذية',
