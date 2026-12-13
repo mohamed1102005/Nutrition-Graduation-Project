@@ -33,14 +33,31 @@ function formatTime12(t: string) {
   return `${hr}:${String(m || 0).padStart(2, '0')} ${ampm}`
 }
 
-function getActionLabel(svc: Svc) {
-  if (svc === 'eat') return 'Swap meal'
-  if (svc === 'move') return 'Preview'
-  return 'Watch demo'
+function getActionLabel(svc: Svc, t: (k: string, f?: string) => string) {
+  if (svc === 'eat') return t('today.swap_meal', 'Swap meal')
+  if (svc === 'move') return t('today.preview', 'Preview')
+  return t('qac.watch_demo', 'Watch demo')
+}
+
+// The server writes the meta line in English ("400 kcal · 20 g protein", "3 sets × 15", "5 min"); say it in the reader's language.
+function localizeMeta(meta: string, t: (k: string, f?: string) => string) {
+  return String(meta ?? '')
+    .split(' · ')
+    .map((part) => {
+      let m
+      if ((m = /^(\d+) kcal$/.exec(part))) return t('qac.meta_kcal').replace('{n}', m[1])
+      if ((m = /^(\d+) g protein$/.exec(part))) return t('qac.meta_protein').replace('{n}', m[1])
+      if ((m = /^(\d+) min$/.exec(part))) return t('qac.meta_min').replace('{n}', m[1])
+      if ((m = /^(\d+) sets × (.+)$/.exec(part))) return t('qac.meta_sets').replace('{sets}', m[1]).replace('{reps}', m[2])
+      if (part === 'Healthy meal') return t('qac.meta_meal')
+      if (part === 'Exercise') return t('qac.meta_exercise')
+      return part
+    })
+    .join(' · ')
 }
 
 export default function ClientToday() {
-  const { t, isRtl } = useLanguage()
+  const { t, isRtl, lang } = useLanguage()
   const nav = useNavigate()
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
@@ -134,8 +151,8 @@ export default function ClientToday() {
     svc: (p.service as Svc) || 'move',
     time: formatTime12(p.time),
     title: p.title,
-    meta: p.meta,
-    action: getActionLabel((p.service as Svc) || 'move'),
+    meta: localizeMeta(p.meta, t),
+    action: getActionLabel((p.service as Svc) || 'move', t),
   }))
 
   // Next session info: only a real booking
@@ -144,7 +161,7 @@ export default function ClientToday() {
   const sessionSvc: Svc = nextSession?.specialist?.type === 'trainer' ? 'move' : nextSession?.specialist?.type === 'nutritionist' ? 'eat' : 'recover'
   const sessionInitials = sessionName.replace(/^(Dr\.|Coach)\s+/i, '').split(/\s+/).slice(0, 2).map((w: string) => w[0]?.toUpperCase()).join('') || '?'
   const sessionWhen = nextSession?.startsAt
-    ? `${new Date(nextSession.startsAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} · ${new Date(nextSession.startsAt).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`
+    ? `${new Date(nextSession.startsAt).toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} · ${new Date(nextSession.startsAt).toLocaleTimeString(lang === 'ar' ? 'ar-EG' : 'en-US', { hour: 'numeric', minute: '2-digit', hour12: true })}`
     : ''
   const rescheduleUrl = nextSession
     ? `/app/specialists/${nextSession.specialist.id}/book?reschedule=${nextSession.bookingId}`
@@ -153,7 +170,7 @@ export default function ClientToday() {
   // Latest specialist note: only a real one
   const latestNote = dashboard?.latestNote
   const noteDate = latestNote?.createdAt
-    ? t('today.note_sent', 'Sent {when}').replace('{when}', new Date(latestNote.createdAt).toLocaleDateString('en-GB', { weekday: 'long', hour: 'numeric', minute: '2-digit', hour12: true }))
+    ? t('today.note_sent', 'Sent {when}').replace('{when}', new Date(latestNote.createdAt).toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-GB', { weekday: 'long', hour: 'numeric', minute: '2-digit', hour12: true }))
     : ''
 
   const nextWorkout = dashboard?.nextWorkout as { dayOfWeek: number; title: string } | null | undefined
@@ -347,7 +364,7 @@ export default function ClientToday() {
                         type="button"
                         role="checkbox"
                         aria-checked={d}
-                        aria-label={`Mark "${p.title}" as ${d ? 'incomplete' : 'complete'}`}
+                        aria-label={t(d ? 'qac.mark_undone' : 'qac.mark_done').replace('{title}', p.title)}
                         onClick={() => toggleItem(p.id)}
                         className={`size-7 rounded-lg border-2 mt-0.5 grid place-items-center cursor-pointer transition shrink-0 ${
                           d
@@ -363,7 +380,7 @@ export default function ClientToday() {
                         <div className="flex flex-wrap items-center gap-2 mb-1.5">
                           <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-bold ${s.tint} text-ink`}>
                             <s.Icon size={12} strokeWidth={2.4} aria-hidden />
-                            {s.label}
+                            {t(`lp.${p.svc}`, s.label)}
                           </span>
                           <span className="text-[13px] font-semibold text-ink-2 num">{p.time}</span>
                           {d && (

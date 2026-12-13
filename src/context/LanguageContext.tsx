@@ -2424,6 +2424,16 @@ const translations: Record<Language, Record<string, string>> = {
     'wpe.ticket_failed': 'Failed to submit ticket.',
     'wpe.users_sub': '{n} accounts',
     'wpe.years_exp': '{n} years experience',
+    // Client QA fixes (qac.)
+    'qac.watch_demo': 'Watch demo',
+    'qac.meta_kcal': '{n} kcal',
+    'qac.meta_protein': '{n} g protein',
+    'qac.meta_min': '{n} min',
+    'qac.meta_sets': '{sets} sets × {reps}',
+    'qac.meta_meal': 'Healthy meal',
+    'qac.meta_exercise': 'Exercise',
+    'qac.mark_done': 'Mark "{title}" as complete',
+    'qac.mark_undone': 'Mark "{title}" as incomplete',
   },
   ar: {
     // Landing page
@@ -4837,6 +4847,16 @@ const translations: Record<Language, Record<string, string>> = {
     'wpe.ticket_failed': 'تعذر إرسال التذكرة.',
     'wpe.users_sub': '{n} حساب',
     'wpe.years_exp': '{n} سنوات خبرة',
+    // Client QA fixes (qac.)
+    'qac.watch_demo': 'شاهد الشرح',
+    'qac.meta_kcal': '{n} سعرة',
+    'qac.meta_protein': '{n} جم بروتين',
+    'qac.meta_min': '{n} دقيقة',
+    'qac.meta_sets': '{sets} مجموعات × {reps}',
+    'qac.meta_meal': 'وجبة صحية',
+    'qac.meta_exercise': 'تمرين',
+    'qac.mark_done': 'تحديد "{title}" كمكتمل',
+    'qac.mark_undone': 'إلغاء إكمال "{title}"',
   },
 }
 
